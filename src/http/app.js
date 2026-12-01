@@ -15,6 +15,10 @@
 import { createReadStream, statSync } from "node:fs";
 import path from "node:path";
 import { Router, parseBodyAsJson } from "./router.js";
+import { DomainError } from "../domain/errors.js";
+import { HttpError } from "./routes/requestHelpers.js";
+import { registerEventRoutes } from "./routes/events.js";
+import { registerBookingRoutes } from "./routes/bookings.js";
 
 /**
  * Purposeful, client-safe error codes for the HTTP layer.
@@ -23,6 +27,23 @@ import { Router, parseBodyAsJson } from "./router.js";
 const HTTP_ERROR_CODES = Object.freeze({
   NOT_FOUND: "NOT_FOUND",
   BAD_REQUEST: "BAD_REQUEST",
+});
+
+/**
+ * Map a domain error code to the HTTP status it should produce.
+ *
+ * Only codes listed here reach the client with their own status. A domain
+ * code that is missing from this table is treated as an unexpected server
+ * error, so adding a new code can never accidentally leak a wrong status.
+ */
+const DOMAIN_ERROR_STATUS = Object.freeze({
+  VALIDATION: 400,
+  NOT_FOUND: 404,
+  SOLD_OUT: 409,
+  INVALID_STATE: 409,
+  INVALID_TRANSITION: 409,
+  PAYMENT_DECLINED: 402,
+  FORBIDDEN: 403,
 });
 
 const PUBLIC_DIR = path.join(process.cwd(), "public");
@@ -40,6 +61,35 @@ function writeJsonError(res, statusCode, code, message) {
   res.statusCode = statusCode;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.end(JSON.stringify({ error: { code, message } }));
+}
+
+/**
+ * Translate an error thrown while handling an API request into the standard
+ * JSON error shape.
+ *
+ * Domain errors keep their code, status and message because both were written
+ * for this project. HTTP errors carry their own status and code. Anything
+ * else is an unexpected bug: it answers a generic 500 and its message, stack
+ * and internal details are never sent to the client.
+ *
+ * @param {import("node:http").ServerResponse} res
+ * @param {unknown} error
+ */
+function writeMappedError(res, error) {
+  if (error instanceof DomainError) {
+    const statusCode = DOMAIN_ERROR_STATUS[error.code];
+    if (statusCode !== undefined) {
+      writeJsonError(res, statusCode, error.code, error.message);
+      return;
+    }
+  }
+
+  if (error instanceof HttpError) {
+    writeJsonError(res, error.statusCode, error.code, error.message);
+    return;
+  }
+
+  writeJsonError(res, 500, "INTERNAL_ERROR", "internal server error");
 }
 
 /**
@@ -226,42 +276,41 @@ function registerRoute(router, method, pattern, expectsJsonBody, handler) {
 /**
  * Build a node:http request handler from a router and the app's own routes.
  *
+ * `services` holds the wired use cases (eventService, bookingService, ...).
+ * It is passed straight to the route modules and never read by this file.
+ * The default empty object keeps createApp(router) working, which the
+ * existing tests rely on.
+ *
  * @param {Router} router
+ * @param {{ [name: string]: unknown }} [services]
  * @returns {import("node:http").RequestHandler}
  */
-export function createApp(router) {
+export function createApp(router, services = {}) {
   if (!(router instanceof Router)) {
     throw new Error("app requires a Router instance");
   }
 
-  // Register the app's built-in routes. These are the only routes this
-  // skeleton app owns; real features will add their own routes elsewhere.
+  // The app's own route: a health check that needs no service and no body.
   registerRoute(router, "GET", "/health", false, (req, params) => {
     return { status: "ok" };
   });
 
-  registerRoute(
-    router,
-    "POST",
-    "/api/bookings",
-    true,
-    async (req, params, requestInfo) => {
-      if (!requestInfo.body) {
-        throw new Error("request body is missing");
-      }
-      return { receivedBody: requestInfo.body };
-    },
-  );
-
-  registerRoute(
-    router,
-    "GET",
-    "/api/events/:id",
-    false,
-    (req, params) => ({
-      eventId: params.id,
-    }),
-  );
+  // The real feature routes are registered HERE, before the request handler
+  // below is built, and no placeholder route is left behind for the same
+  // method and pattern.
+  //
+  // Why that matters: Router.findRoute returns the FIRST route whose pattern
+  // matches, so two routes with the same method and pattern are not an error
+  // - the earlier one silently wins and the later one is dead code. Build 3
+  // registered placeholder routes for POST /api/bookings and
+  // GET /api/events/:id; those are gone now, so the real handlers below are
+  // the only registrations for their paths and cannot be shadowed.
+  //
+  // Both modules read their service lazily inside the handler, so an app
+  // created without services still registers every route and only fails if a
+  // service-dependent route is actually called.
+  registerEventRoutes(router, services);
+  registerBookingRoutes(router, services);
 
   return async (req, res) => {
     const method = req.method || "GET";
@@ -285,6 +334,25 @@ export function createApp(router) {
 }
 
 /**
+ * Read the query text out of a request target.
+ *
+ * A request target looks like "/api/events?city=Lagos&sortBy=price". Only the
+ * text after the FIRST "?" is the query; any later "?" is ordinary data. A
+ * target with no "?" has an empty query.
+ *
+ * @param {string} rawUrl
+ * @returns {string} the query text, without the "?"
+ */
+function readQueryString(rawUrl) {
+  const index = rawUrl.indexOf("?");
+  if (index === -1) {
+    return "";
+  }
+
+  return rawUrl.slice(index + 1);
+}
+
+/**
  * Handle a JSON API request.
  *
  * @param {string} method
@@ -304,7 +372,16 @@ async function handleApi(method, path, req, res, router) {
 
   const { route, params } = match;
 
-  let requestInfo = { body: undefined, method, path };
+  // The query string is parsed here, once, and handed to every route as a
+  // URLSearchParams: it decodes %20 and "+" and keeps a repeated key, so the
+  // route helper can refuse a repeated key instead of silently losing one.
+  // Which keys are allowed is NOT decided here; that stays in
+  // src/http/routes/queryParams.js.
+  const query = new URLSearchParams(readQueryString(req.url || ""));
+
+  // Body parsing still comes first, exactly as before: a malformed body on a
+  // route that expects one is answered 400 BAD_REQUEST before the handler runs.
+  let requestInfo = { body: undefined, query, method, path };
   if (route.expectsJsonBody) {
     try {
       requestInfo.body = await parseBodyAsJson(req);
@@ -323,7 +400,7 @@ async function handleApi(method, path, req, res, router) {
   try {
     result = await route.handler(req, params, requestInfo);
   } catch (error) {
-    writeJsonError(res, 500, "INTERNAL_ERROR", "internal server error");
+    writeMappedError(res, error);
     return;
   }
 

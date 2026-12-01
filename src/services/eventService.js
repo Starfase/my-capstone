@@ -1,0 +1,168 @@
+// src/services/eventService.js
+//
+// Build 4 Step 4 — event use cases for the HTTP layer.
+//
+// The service sits between the routes and the repository. It receives the
+// repository as an argument (dependency injection), so it never imports the
+// memory repository and can be tested with any object that has the same
+// methods.
+//
+// Almost every rule already exists below this layer:
+//   - src/domain/inventory.js validates events, tiers and publishing,
+//   - src/domain/eventSearch.js filters and sorts public summaries.
+//
+// The service adds only what belongs to a use case:
+//   - public search always asks for published events,
+//   - sortBy defaults to "date" when the caller omits it,
+//   - argument shapes are checked first, so a bad value answers VALIDATION
+//     instead of a TypeError,
+//   - venue is required, because S02 asks for it. The domain on its own
+//     treats venue as optional, so this check is deliberately here.
+//
+// Errors are DomainError with an existing ErrorCode and are never wrapped:
+// src/http/app.js turns the code into the agreed HTTP status.
+
+import * as eventSearch from "../domain/eventSearch.js";
+import { DomainError, ErrorCode } from "../domain/errors.js";
+
+const DEFAULT_SORT_BY = "date";
+
+/**
+ * Reject anything that is not a plain object before the domain reads fields
+ * from it. Arrays and null are objects to typeof, so they are checked too.
+ *
+ * The prototype check rejects objects that carry their own behaviour, such as
+ * a Date, a Map or an instance of a class: those are objects to typeof but they
+ * are not plain data. An object created with Object.create(null) has no
+ * prototype at all, so it stays allowed.
+ *
+ * @param {unknown} value
+ * @param {string} label - used in the error message
+ * @throws {DomainError} VALIDATION
+ */
+function assertPlainObject(value, label) {
+  const prototype =
+    value !== null && typeof value === "object"
+      ? Object.getPrototypeOf(value)
+      : undefined;
+
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    (prototype !== Object.prototype && prototype !== null)
+  ) {
+    throw new DomainError(`${label} must be an object`, ErrorCode.VALIDATION);
+  }
+}
+
+/**
+ * S02 asks for a venue, so the service requires one even though
+ * inventory.createEvent accepts a missing venue and stores "".
+ *
+ * @param {unknown} venue
+ * @throws {DomainError} VALIDATION
+ */
+function assertVenue(venue) {
+  if (typeof venue !== "string" || venue.trim() === "") {
+    throw new DomainError("event venue must not be blank", ErrorCode.VALIDATION);
+  }
+}
+
+/**
+ * Build the event use cases over a repository.
+ *
+ * @param {{
+ *   createEvent: Function,
+ *   addTier: Function,
+ *   publishEvent: Function,
+ *   unpublishEvent: Function,
+ *   listEventSummaries: Function,
+ * }} repository - injected, never imported here
+ */
+export function createEventService(repository) {
+  return {
+    /**
+     * Create a draft event.
+     *
+     * The title/city/date rules and the trimming still run in the domain.
+     *
+     * @param {{ title: string, city: string, venue: string, date: string }} input
+     * @returns {Promise<object>} the saved draft event
+     * @throws {DomainError} VALIDATION
+     */
+    async createEvent(input) {
+      assertPlainObject(input, "event");
+      assertVenue(input.venue);
+
+      return repository.createEvent(input);
+    },
+
+    /**
+     * Add a ticket tier to an event.
+     *
+     * Price, capacity, duplicate names and unknown events are domain rules.
+     *
+     * @param {string} eventId
+     * @param {{ name: string, priceCents: number, capacity: number }} tier
+     * @returns {Promise<object>} the new tier
+     * @throws {DomainError} VALIDATION or NOT_FOUND
+     */
+    async addTier(eventId, tier) {
+      assertPlainObject(tier, "tier");
+
+      return repository.addTier(eventId, tier);
+    },
+
+    /**
+     * Publish an event so it can be found publicly.
+     *
+     * @param {string} eventId
+     * @returns {Promise<object>} the published event
+     * @throws {DomainError} NOT_FOUND or INVALID_STATE (no tiers)
+     */
+    async publishEvent(eventId) {
+      return repository.publishEvent(eventId);
+    },
+
+    /**
+     * Unpublish an event so it disappears from public search.
+     *
+     * @param {string} eventId
+     * @returns {Promise<object>} the unpublished event
+     * @throws {DomainError} NOT_FOUND
+     */
+    async unpublishEvent(eventId) {
+      return repository.unpublishEvent(eventId);
+    },
+
+    /**
+     * Search, filter and sort the events the public may see.
+     *
+     * Criteria are domain-shaped values (maxPriceCents is a number,
+     * onlyAvailable is a boolean). Turning query strings into those values is
+     * the HTTP route helper's job.
+     *
+     * @param {{
+     *   q?: string,
+     *   city?: string,
+     *   from?: string,
+     *   to?: string,
+     *   maxPriceCents?: number,
+     *   onlyAvailable?: boolean,
+     * }} [criteria]
+     * @param {"date" | "price" | "availability"} [sortBy] - defaults to "date"
+     * @returns {Promise<object[]>} event summaries, filtered and sorted
+     * @throws {DomainError} VALIDATION
+     */
+    async searchEvents(criteria = {}, sortBy = DEFAULT_SORT_BY) {
+      assertPlainObject(criteria, "search criteria");
+
+      const summaries = await repository.listEventSummaries({
+        publishedOnly: true,
+      });
+
+      return eventSearch.searchEvents(summaries, criteria, sortBy);
+    },
+  };
+}

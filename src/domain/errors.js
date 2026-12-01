@@ -8,6 +8,8 @@ const _ErrorCode = {
   INVALID_STATE: "INVALID_STATE",
   NOT_SOLD_OUT: "NOT_SOLD_OUT",
   INVALID_TRANSITION: "INVALID_TRANSITION",
+  PAYMENT_DECLINED: "PAYMENT_DECLINED",
+  FORBIDDEN: "FORBIDDEN",
 };
 
 export const ErrorCode = Object.freeze(_ErrorCode);

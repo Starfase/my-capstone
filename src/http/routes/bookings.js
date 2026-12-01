@@ -1,0 +1,161 @@
+// src/http/routes/bookings.js
+//
+// Build 4 Step 6, Checkpoint D — the booking routes.
+//
+// Three routes, each one a thin adapter:
+//   read the caller + the request -> call one bookingService method -> pick a
+//   status code.
+//
+// Nothing else happens here. Seat availability, quantity limits, pricing,
+// booking status moves, ownership ("only the person who made it may pay or
+// cancel"), one-operation-at-a-time and card declines all stay in
+// src/domain/ and src/services/bookingService.js. This file must not decide
+// any of them a second time.
+//
+// Two rules shape everything below:
+//
+//   1. WHO is asking comes from the request HEADER, never from the body.
+//      readUserId() reads x-user-id. If a client could put userId in the JSON
+//      body, it could pay or cancel somebody else's booking. So the body
+//      allowlist below never includes userId — the key is simply not read.
+//
+//   2. Bodies are copied field by field. A client cannot set amountCents,
+//      status, id or any other field it does not own, because those keys are
+//      never looked at.
+//
+// Order of events for POST routes, as built by src/http/app.js:
+//   route matched -> JSON body parsed (only when expectsJsonBody is true)
+//   -> THIS handler runs -> readUserId -> service call.
+// So a malformed body is answered with 400 BAD_REQUEST before the handler and
+// before the header is checked. Authentication does NOT run before parsing.
+// A missing x-user-id on a route with expectsJsonBody=true is only reported
+// after the body has been read and parsed successfully.
+//
+// Every success body is an object with one named key, mirroring the error
+// shape {"error": {...}} used by src/http/app.js.
+
+import { readUserId, requireService } from "./requestHelpers.js";
+
+/**
+ * Register a route whose request must carry a JSON body.
+ *
+ * `expectsJsonBody` is read by src/http/app.js BEFORE the handler runs: when
+ * it is true the body is parsed, and a malformed or empty body becomes
+ * 400 BAD_REQUEST without the handler ever being called. When it is false the
+ * body is not read at all.
+ *
+ * The flag is set by looking the route up again, which is safe because a
+ * pattern only matches itself: ":reference" compiles to "([^/]+)", so the
+ * literal path "/api/bookings/:reference/pay" still matches that route.
+ *
+ * src/http/app.js has the same few lines in its own registerRoute helper. The
+ * copy here keeps this module self-contained, so adding the booking routes
+ * does not require editing that file.
+ *
+ * @param {import("../router.js").Router} router
+ * @param {string} method
+ * @param {string} pattern
+ * @param {Function} handler
+ */
+function addJsonRoute(router, method, pattern, handler) {
+  router.add(method, pattern, handler);
+
+  const match = router.findRoute(method, pattern);
+  if (match) {
+    match.route.expectsJsonBody = true;
+  }
+}
+
+/**
+ * Register the three booking routes on a router.
+ *
+ * The services object is the one createApp receives from src/server.js. It is
+ * looked up lazily inside each handler with requireService, because the
+ * existing tests build an app with no services at all and those apps must
+ * still register their routes.
+ *
+ * @param {import("../router.js").Router} router
+ * @param {{ bookingService?: object }} services
+ */
+export function registerBookingRoutes(router, services) {
+  const getBookingService = () => requireService(services, "bookingService");
+
+  // -------------------------------------------------------------------------
+  // POST /api/bookings — hold seats and create a pending booking. S06.
+  // -------------------------------------------------------------------------
+  addJsonRoute(
+    router,
+    "POST",
+    "/api/bookings",
+    async (req, params, requestInfo) => {
+      // The caller identifies themselves with the header. The body is already
+      // parsed at this point (see the note at the top of this file); the
+      // header is checked here, before any lookup or write.
+      const userId = readUserId(req);
+      const bookingService = getBookingService();
+      const body = requestInfo.body ?? {};
+
+      // eventId, tierName and quantity are validated downstream: quantity
+      // must be a whole number from 1 to 10, the event and tier must exist,
+      // and enough seats must be free. userId is taken from the header, never
+      // from the body. amountCents and status are computed by the domain.
+      const booking = await bookingService.createBooking({
+        userId,
+        eventId: body.eventId,
+        tierName: body.tierName,
+        quantity: body.quantity,
+      });
+
+      return { statusCode: 201, body: { booking } };
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // POST /api/bookings/:reference/pay — pay for a pending booking. S07.
+  // -------------------------------------------------------------------------
+  addJsonRoute(
+    router,
+    "POST",
+    "/api/bookings/:reference/pay",
+    async (req, params, requestInfo) => {
+      const userId = readUserId(req);
+      const bookingService = getBookingService();
+      const body = requestInfo.body ?? {};
+
+      // Only the card token is taken from the body. The amount charged comes
+      // from the stored booking, so a client cannot pay less than the price.
+      // The service checks existence, ownership, pending status and the
+      // one-at-a-time rule, then the gateway decides success or decline.
+      const booking = await bookingService.payBooking(params.reference, {
+        userId,
+        cardToken: body.cardToken,
+      });
+
+      return { statusCode: 200, body: { booking } };
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // POST /api/bookings/:reference/cancel — cancel a pending booking. S08.
+  // -------------------------------------------------------------------------
+  //
+  // Registered with plain router.add, so expectsJsonBody stays false and the
+  // request body is never read: cancelling needs only the reference and the
+  // caller. An empty body or no body at all is therefore fine.
+  router.add(
+    "POST",
+    "/api/bookings/:reference/cancel",
+    async (req, params) => {
+      const userId = readUserId(req);
+      const bookingService = getBookingService();
+
+      // The service checks existence, ownership and pending status, and the
+      // repository is the only path that gives the seats back.
+      const booking = await bookingService.cancelBooking(params.reference, {
+        userId,
+      });
+
+      return { statusCode: 200, body: { booking } };
+    },
+  );
+}
