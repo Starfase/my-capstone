@@ -1,5 +1,23 @@
 // src/config.js
 // Build 3 Step 4 — shared configuration for the server.
+// Build 5 Step 1 — the path of the SQLite database file.
+
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+// This file lives in <project root>/src, so the project root is its parent.
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// Default database file: <project root>/data/events.db.
+// Nothing here creates the data folder; the code that opens the database does.
+const DEFAULT_DATABASE_PATH = path.join(projectRoot, "data", "events.db");
+
+// An empty string or a whitespace-only value means "use the default".
+const override = (process.env.DATABASE_PATH ?? "").trim();
+
+// A relative override is resolved from the folder the command was run in
+// (process.cwd()), not from this file.
+export const DATABASE_PATH = override ? path.resolve(override) : DEFAULT_DATABASE_PATH;
 
 /**
  * HTTP port for the server.
