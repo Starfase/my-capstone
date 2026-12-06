@@ -101,3 +101,29 @@ Every time you give an AI tool a significant prompt, add an entry. Three lines e
 - **What I asked:** A focused review of whether the six traversal requests really reach the containment check, and whether the test would fail if that check were broken.
 - **What came back:** They do not. `pathNormalize` ran on the request path before it was joined to `public/`, and normalizing `/../package.json` alone clamps `..` at `/`, so all six requests resolved inside `public/` and 404'd because the file was missing — the guard was never consulted, and the test would pass with the guard deleted. The old Windows check had also failed closed, so no traversal assertion could ever have caught the original bug.
 - **What was wrong (or "nothing"):** My test gave false confidence, and the review code had a redundant normalization step. I had the early normalization removed so `path.join` normalizes the combined path, and strengthened the test with existence checks for the outside targets and comments separating literal, encoded and backslash cases. Verified: `/../package.json` and `/../src/server.js` return 404 while those files do exist outside `public/`; `/` and `/index.html` still serve; `GET /..` now returns 404 instead of the index page; 12/12 and 105/105 still pass.
+## Build 6
+
+### Prompt 1: Frontend implementation on mock data
+- **What I asked:** Build the Build 6 website in plain HTML, CSS and browser ES modules: homepage browse/filter/sort, event detail page, ticket tiers, quantity picker, booking, mock checkout with countdown, safe `el()` DOM helper, `mockData.js` and `api.js` with the same promise shapes as the real API, and `home.js`/`event.js` pages.
+- **What came back:** The requested files and screens, with prices formatted in one function, sold-out tiers disabled, a declined mock card showing an error and retry, and labels on form controls.
+- **What was wrong (or "nothing"):** The browser later exposed persistence and navigation issues the automated checks had not caught (see Prompt 2). Not every AI response was correct; the browser testing found problems that needed correction.
+
+### Prompt 2: Browser testing and persistence fixes
+- **What I asked:** Test the booking and payment flow in the browser and fix issues found: page navigation lost mock inventory because state was not persistent; the second booking's payment button misbehaved; pending checkout was not restored after navigation.
+- **What came back:** Fixes using `sessionStorage` for inventory and pending checkout restoration, plus correction of the payment button behaviour on a second booking.
+- **What was wrong (or "nothing"):** The browser exposed issues that the automated tests alone had not caught. The browser preview initially failed to attach in one environment, so later testing was completed using the actual Chrome preview.
+
+### Prompt 3: Search, date-filter and validation checks
+- **What I asked:** Verify search, filtering, sorting, date handling and validation on the homepage and event pages, and update any stale assertions.
+- **What came back:** Verification of search, featured-event updates, empty results and reset, plus an updated homepage heading assertion.
+- **What was wrong (or "nothing"):** The homepage heading test became stale after the HTML redesign and had to be updated to match the new heading.
+
+### Prompt 4: Premium Editorial Marketplace redesign
+- **What I asked:** Redesign the site with a responsive Editorial Marketplace layout: hero/featured event, event cards, event artwork and checkout presentation.
+- **What came back:** Responsive CSS and structural/rendering changes across the homepage and event pages while keeping booking and payment logic untouched.
+- **What was wrong (or "nothing"):** The redesign was structural/CSS/rendering only; no booking or payment behaviour was changed. No full accessibility or Lighthouse audit was performed.
+
+### Prompt 5: WebP optimisation and migration
+- **What I asked:** Create eight original event artworks as PNG backups and WebP production assets, add WebP MIME support to the static server, migrate artwork paths to WebP, and add an HTTP regression test.
+- **What came back:** Eight 1600x900 PNG originals and eight WebP Q85 assets; total artwork reduced from 13,059,712 bytes to 1,284,610 bytes (90.16%); `.webp` served as `image/webp`; HTTP regression test added.
+- **What was wrong (or "nothing"):** WebP initially failed through the application server because `.webp` MIME support was missing; this was corrected and tested. Automated and browser checks then passed.

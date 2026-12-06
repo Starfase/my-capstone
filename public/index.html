@@ -2,10 +2,112 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Event Ticketing</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Event Ticketing — Browse Events</title>
+    <link rel="stylesheet" href="./css/styles.css" />
   </head>
   <body>
-    <h1>Event Ticketing</h1>
-    <p>booking hub coming soon</p>
+    <header>
+      <p class="brand">Event Ticketing</p>
+      <nav aria-label="Primary">
+        <a href="./index.html">Event listing</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="hero-heading">
+        <div class="hero-content">
+          <p class="hero-label">Editorial marketplace</p>
+          <h1 id="hero-heading">Browse events</h1>
+          <p>
+            Search, filter and sort published events, then choose tickets on the
+            event page.
+          </p>
+          <a class="hero-explore-link" href="#events">Explore events</a>
+        </div>
+
+        <div id="featured-event" class="featured-event" aria-live="polite"></div>
+      </section>
+
+      <form id="filter-form" aria-label="Event filters">
+        <div class="field">
+          <label for="search-input">Search</label>
+          <input
+            id="search-input"
+            name="q"
+            type="search"
+            placeholder="Title or venue"
+          />
+        </div>
+
+        <div class="field">
+          <label for="city-filter">City</label>
+          <input id="city-filter" name="city" type="text" />
+        </div>
+
+        <div class="field">
+          <label for="date-from">From date</label>
+          <input id="date-from" name="from" type="date" />
+        </div>
+
+        <div class="field">
+          <label for="date-to">To date</label>
+          <input id="date-to" name="to" type="date" />
+        </div>
+
+        <div class="field">
+          <label for="max-price">Maximum price (₦)</label>
+          <input
+            id="max-price"
+            name="maxPrice"
+            type="number"
+            min="0"
+            step="0.01"
+          />
+        </div>
+
+        <div class="field">
+          <label for="sort-by">Sort by</label>
+          <select id="sort-by" name="sortBy">
+            <option value="date">Date</option>
+            <option value="price">Price</option>
+            <option value="availability">Availability</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <input
+            id="only-available"
+            name="onlyAvailable"
+            type="checkbox"
+          />
+          <label for="only-available">Show available events only</label>
+        </div>
+
+        <div class="actions">
+          <button type="submit">Apply Filters</button>
+          <button type="reset">Reset</button>
+        </div>
+      </form>
+
+      <section id="events" aria-labelledby="events-heading">
+        <h2 id="events-heading">Events</h2>
+        <div id="event-status" role="status" aria-live="polite"></div>
+        <div id="event-list"></div>
+      </section>
+    </main>
+
+    <footer>
+      <p>&copy; Event Ticketing</p>
+    </footer>
+
+    <noscript>
+      <p>
+        This page needs JavaScript to load and filter events. Please enable
+        JavaScript in your browser.
+      </p>
+    </noscript>
+
+    <script type="module" src="./js/pages/home.js"></script>
   </body>
 </html>

@@ -232,6 +232,9 @@ function guessContentType(filePath) {
   if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
     return "image/jpeg";
   }
+  if (lower.endsWith(".webp")) {
+    return "image/webp";
+  }
   if (lower.endsWith(".svg")) {
     return "image/svg+xml; charset=utf-8";
   }
