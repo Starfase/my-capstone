@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Event Ticketing — Event Details</title>
+    <link rel="stylesheet" href="./css/styles.css" />
+  </head>
+  <body>
+    <header>
+      <p class="brand">Event Ticketing</p>
+      <nav aria-label="Primary">
+        <a href="./index.html">Browse events</a>
+      </nav>
+    </header>
+
+    <main>
+      <p class="back-link">
+        <a href="./index.html">Back to event listing</a>
+      </p>
+
+      <div id="event-status" role="status" aria-live="polite"></div>
+
+      <section class="event-hero" aria-labelledby="event-title">
+        <div
+          id="event-artwork"
+          class="event-artwork"
+          role="img"
+          aria-label="Event artwork"
+        ></div>
+
+        <div class="event-info">
+          <h1 id="event-title">Loading event…</h1>
+          <p class="event-meta">
+            <span id="event-city"></span>
+            <span class="separator"> · </span>
+            <span id="event-venue"></span>
+          </p>
+          <p class="event-date">
+            <span id="event-date"></span>
+          </p>
+        </div>
+      </section>
+
+      <section class="ticket-tiers" aria-labelledby="tiers-heading">
+        <h2 id="tiers-heading">Ticket tiers</h2>
+        <div id="tier-list"></div>
+      </section>
+
+      <section class="booking-section" aria-labelledby="booking-heading">
+        <h2 id="booking-heading">Reserve tickets</h2>
+        <form id="booking-form">
+          <div class="booking-layout">
+            <div class="booking-controls">
+              <div class="field">
+                <label for="tier-select">Ticket tier</label>
+                <select id="tier-select" name="tierName" required></select>
+              </div>
+
+              <div class="field">
+                <label for="ticket-quantity">Quantity</label>
+                <input
+                  id="ticket-quantity"
+                  name="quantity"
+                  type="number"
+                  min="1"
+                  max="10"
+                  step="1"
+                  value="1"
+                  required
+                />
+              </div>
+            </div>
+
+            <div class="booking-summary">
+              <div
+                id="selection-summary"
+                class="selection-summary"
+                role="status"
+                aria-live="polite"
+              ></div>
+            </div>
+          </div>
+
+          <button type="submit">Reserve tickets</button>
+
+          <div id="booking-status" role="status" aria-live="polite"></div>
+        </form>
+      </section>
+
+      <section id="checkout-section" hidden aria-labelledby="checkout-heading">
+        <h2 id="checkout-heading">Checkout</h2>
+
+        <div class="checkout-summary">
+          <p class="booking-reference">
+            Booking reference:
+            <span id="booking-reference"></span>
+          </p>
+          <p class="booking-total">
+            Total:
+            <span id="booking-total"></span>
+          </p>
+          <p class="hold-countdown">
+            Seat hold expires in:
+            <span id="hold-countdown">--:--</span>
+          </p>
+        </div>
+
+        <div class="checkout-payment">
+          <form id="payment-form">
+            <div class="field">
+              <label for="card-token">Mock payment result</label>
+              <select id="card-token" name="cardToken" required>
+                <option value="tok_success">Mock card: payment succeeds</option>
+                <option value="tok_declined">Mock card: payment declined</option>
+              </select>
+            </div>
+
+            <button type="submit">Pay now</button>
+
+            <div id="payment-status" role="status" aria-live="polite"></div>
+          </form>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <p>&copy; Event Ticketing</p>
+    </footer>
+
+    <noscript>
+      <p>
+        This page needs JavaScript to load event details, reserve tickets and
+        complete checkout. Please enable JavaScript in your browser.
+      </p>
+    </noscript>
+
+    <script type="module" src="./js/pages/event.js"></script>
+  </body>
+</html>

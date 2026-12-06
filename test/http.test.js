@@ -4,7 +4,8 @@
 import assert from "node:assert";
 import { test } from "node:test";
 import { createServer, request as httpRequest } from "node:http";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { Router } from "../src/http/router.js";
 import { createApp } from "../src/http/app.js";
@@ -265,7 +266,7 @@ test("GET / serves public/index.html as HTML", async () => {
     );
     assert.strictEqual(body, EXPECTED_INDEX_HTML);
     assert.ok(
-      body.includes("<h1>Event Ticketing</h1>"),
+      body.includes("<h1 id=\"hero-heading\">Browse events</h1>"),
       "expected the index page heading in the body",
     );
   } finally {
@@ -363,5 +364,40 @@ test("path traversal cannot serve a file outside public/", async () => {
     }
   } finally {
     await stopServer(server);
+  }
+});
+
+test("GET a .webp static file is served with content-type image/webp", async () => {
+  const router = new Router();
+  const app = createApp(router);
+
+  const server = await startServer(app);
+  const fixtureName = `webp-mime-test-${randomBytes(8).toString("hex")}.webp`;
+  const fixturePath = fileURLToPath(
+    new URL(`../public/${fixtureName}`, import.meta.url),
+  );
+  const fixtureBytes = Buffer.from(
+    "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAQAcJaQAA3AA/v3AgAA=",
+    "base64",
+  );
+
+  writeFileSync(fixturePath, fixtureBytes);
+
+  try {
+    const response = await fetch(baseUrl(server) + `/${fixtureName}`);
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(
+      response.headers.get("content-type"),
+      "image/webp",
+      "expected a WebP content-type",
+    );
+    await response.arrayBuffer();
+  } finally {
+    await stopServer(server);
+    try {
+      unlinkSync(fixturePath);
+    } catch {
+      // The fixture may already be gone; cleanup is best-effort.
+    }
   }
 });

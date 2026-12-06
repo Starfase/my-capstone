@@ -1,10 +1,10 @@
 # PROGRESS
 
 ## Current build
-Build 5 is complete. Its changes are not committed yet; they sit in the working tree for review.
+Build 6 is complete on branch `build-6`. Its changes have not yet been committed or merged.
 
 ## Current task
-Review the Build 5 changes, commit them, and merge them into `main` with a pull request from a `build-5` branch.
+Final review of the Build 6 changes and preparation of the GitHub Pull Request.
 
 ## Done
 - Build 1: domain errors, IDs, inventory, booking references, waitlist queue, demo and benchmark scripts.
@@ -23,16 +23,28 @@ Review the Build 5 changes, commit them, and merge them into `main` with a pull 
 - Build 5: `test/oversell.test.js` — the regression test proves 50 simultaneous attempts for the final seat produce exactly 1 successful booking, 49 `SOLD_OUT`, `sold = 1` and 1 booking row; removing the fix makes it fail.
 - Build 5: SQLite persistence — the server keeps its data across a restart.
 - Build 5: `scripts/seed.js` with a `seed` script in `package.json`, and `scripts/oversell-demo.js` with an `oversell` script.
+- Build 5 was completed and merged through PR #4. Build 5 commit: `a0cc498`. Main was last confirmed at `ad0bc96`, the Build 5 merge.
 - Build 5 verified: `node --test test/oversell.test.js` passes; full `npm test` 270 passed and 0 failed across 51 suites; `API_REPOSITORY=sqlite node --test test/api.test.js` 44 passed and 0 failed; `npm run oversell` gives 1 successful booking, 49 `SOLD_OUT` and 0 unexpected errors.
-- Last reported `npm test`: 270 tests passed across 51 suites, 0 failures.
+- Build 6: plain HTML, CSS and browser ES modules without a framework or build step.
+- Build 6: homepage search, filtering, sorting and featured event.
+- Build 6: event detail pages, ticket tiers, booking and mock checkout.
+- Build 6: safe DOM helper.
+- Build 6: session-storage persistence, inventory restoration and pending checkout restoration.
+- Build 6: informational countdown without automatic booking expiry.
+- Build 6: declined-payment retry and successful payment.
+- Build 6: responsive Editorial Marketplace redesign.
+- Build 6: eight original event artworks, PNG backups and WebP production assets.
+- Build 6: WebP MIME support in the static server and an HTTP regression test.
+- Build 6: WebP artwork reduced from 13,059,712 bytes to 1,284,610 bytes (90.16% reduction).
+- Build 6 verified: `npm test` 271 tests passed, 51 suites, zero failures; `git diff --check` passed; browser testing completed at desktop 1280px and mobile 375px; all seven published event artworks loaded; booking persistence, navigation, refresh, pending checkout restoration, declined payment and successful retry verified; search, featured event updates, empty results and reset verified.
 - `package.json` has test, demo, benchmark, seed, oversell and start scripts.
 
 ## In progress
-- None. Build 5 is finished and its changes are uncommitted, waiting for the commit and the pull request.
+- Build 6 final review and GitHub Pull Request preparation. No changes staged or committed yet.
 - `tmp/` contains untracked diagnostic files and must remain excluded.
 
 ## Next
-- Build 6: branch `build-6`, then review `docs/build-6.md` — the website on mock data, in plain HTML, CSS and ES modules in the browser (`public/index.html`, `public/event.html`), with no framework and no build step.
+- After Build 6 is merged into `main`, start Build 7 by reviewing its authoritative specification (`docs/build-7.md`).
 
 ## Open questions
 - None.
