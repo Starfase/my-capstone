@@ -34,7 +34,19 @@ export function createStore() {
   };
 }
 
-export function createEvent(store, event) {
+/**
+ * Validate and normalise the fields a new draft event is made of.
+ *
+ * The checks run in this order on purpose: title, city, date, then venue.
+ * The date is returned exactly as it arrived, including any surrounding
+ * whitespace, because that is how the store has always kept it. Only title,
+ * city and venue are trimmed.
+ *
+ * @param {{ title: string, city: string, venue?: string, date: string }} event
+ * @returns {{ title: string, city: string, venue: string, date: string }}
+ * @throws {DomainError} VALIDATION
+ */
+export function normalizeEventInput(event) {
   const title = event.title;
   const city = event.city;
   const venue = event.venue;
@@ -53,13 +65,24 @@ export function createEvent(store, event) {
     throw new DomainError("event venue must not be blank if provided", ErrorCode.VALIDATION);
   }
 
-  const id = newId();
-  const newEvent = {
-    id,
+  return {
     title: title.trim(),
     city: city.trim(),
     venue: venue ? venue.trim() : "",
     date,
+  };
+}
+
+export function createEvent(store, event) {
+  const normalized = normalizeEventInput(event);
+
+  const id = newId();
+  const newEvent = {
+    id,
+    title: normalized.title,
+    city: normalized.city,
+    venue: normalized.venue,
+    date: normalized.date,
     published: false,
     tiers: [],
   };
@@ -68,12 +91,17 @@ export function createEvent(store, event) {
   return newEvent;
 }
 
-export function addTier(store, eventId, tier) {
-  const event = store.events.get(eventId);
-  if (!event) {
-    throw new DomainError("event not found", ErrorCode.NOT_FOUND);
-  }
-
+/**
+ * Validate a new ticket tier and return its normalised fields.
+ *
+ * The duplicate-name rule needs the event, so it stays in addTier; this
+ * function knows only about one tier's own fields.
+ *
+ * @param {{ name: string, priceCents: number, capacity: number }} tier
+ * @returns {{ name: string, priceCents: number, capacity: number }}
+ * @throws {DomainError} VALIDATION
+ */
+export function validateNewTier(tier) {
   const name = tier.name;
   const priceCents = tier.priceCents;
   const capacity = tier.capacity;
@@ -88,15 +116,26 @@ export function addTier(store, eventId, tier) {
     throw new DomainError("tier capacity must be a whole number of at least 1", ErrorCode.VALIDATION);
   }
 
-  if (event.tiers.some((t) => t.name === name.trim())) {
+  return { name: name.trim(), priceCents, capacity };
+}
+
+export function addTier(store, eventId, tier) {
+  const event = store.events.get(eventId);
+  if (!event) {
+    throw new DomainError("event not found", ErrorCode.NOT_FOUND);
+  }
+
+  const normalized = validateNewTier(tier);
+
+  if (event.tiers.some((t) => t.name === normalized.name)) {
     throw new DomainError("tier name must be unique per event", ErrorCode.VALIDATION);
   }
 
   const newTier = {
     id: newId(),
-    name: name.trim(),
-    priceCents,
-    capacity,
+    name: normalized.name,
+    priceCents: normalized.priceCents,
+    capacity: normalized.capacity,
     sold: 0,
   };
 
@@ -104,10 +143,34 @@ export function addTier(store, eventId, tier) {
   return newTier;
 }
 
-export function bookTickets(store, eventId, tierName, quantity) {
+/**
+ * Reject a ticket quantity outside 1..10, or one that is not a whole number.
+ *
+ * This runs before any lookup, so an invalid quantity on an unknown event is
+ * a VALIDATION error, not a NOT_FOUND one.
+ *
+ * @param {unknown} quantity
+ * @throws {DomainError} VALIDATION
+ */
+export function assertTicketQuantity(quantity) {
   if (!isWholeNumber(quantity) || quantity < 1 || quantity > 10) {
     throw new DomainError("ticket quantity must be a whole number from 1 to 10", ErrorCode.VALIDATION);
   }
+}
+
+/**
+ * The amount a booking costs, in whole kobo/cents.
+ *
+ * @param {number} priceCents
+ * @param {number} quantity
+ * @returns {number}
+ */
+export function priceFor(priceCents, quantity) {
+  return priceCents * quantity;
+}
+
+export function bookTickets(store, eventId, tierName, quantity) {
+  assertTicketQuantity(quantity);
 
   const event = store.events.get(eventId);
   if (!event) {
@@ -131,7 +194,7 @@ export function bookTickets(store, eventId, tierName, quantity) {
     tierId: tier.id,
     tierName: tier.name,
     quantity,
-    amountCents: tier.priceCents * quantity,
+    amountCents: priceFor(tier.priceCents, quantity),
     status: BOOKING_STATUS.PENDING,
     created: new Date().toISOString(),
   };
@@ -304,7 +367,19 @@ function isGregorianLeapYear(year) {
   return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
 }
 
-function isValidDate(date) {
+/**
+ * Is this a usable event date?
+ *
+ * An exact YYYY-MM-DD string is checked against the real calendar, so
+ * 2026-02-30 and 2023-02-29 are rejected while 2024-02-29 is accepted.
+ * Anything else is handed to `new Date`, which accepts ISO timestamps and
+ * other strings it can parse. The value is never trimmed here: the store
+ * keeps the date exactly as the caller sent it.
+ *
+ * @param {unknown} date
+ * @returns {boolean}
+ */
+export function isValidDate(date) {
   if (typeof date !== "string") {
     return false;
   }

@@ -1,1 +1,3 @@
 node_modules
+# Build 5: default SQLite database and WAL sidecars
+/data/

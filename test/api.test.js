@@ -13,6 +13,12 @@
 // port. A new booking service per server also gives each test its own
 // in-flight Set, which is what the duplicate-payment guard relies on.
 //
+// The repository is chosen by the API_REPOSITORY environment variable. It is
+// absent (and therefore memory) for an ordinary `npm test`; setting it to
+// "sqlite" runs this exact same suite against a fresh in-memory SQLite
+// database per test, which is how both implementations are held to the same
+// HTTP contract.
+//
 // afterEach closes every server (after closeAllConnections), so `node --test`
 // exits instead of waiting on idle keep-alive sockets.
 
@@ -23,6 +29,8 @@ import { createServer } from "node:http";
 import { Router } from "../src/http/router.js";
 import { createApp } from "../src/http/app.js";
 import { createMemoryRepository } from "../src/repositories/memory.js";
+import { createSqliteRepository } from "../src/repositories/sqlite.js";
+import { openDatabase } from "../src/db/connection.js";
 import { createMockPaymentGateway } from "../src/lib/mockPaymentGateway.js";
 import { createEventService } from "../src/services/eventService.js";
 import { createBookingService } from "../src/services/bookingService.js";
@@ -61,13 +69,48 @@ async function stopServer(server) {
   await new Promise((resolve) => server.close(resolve));
 }
 
+// ---------------------------------------------------------------------------
+// Which repository to test
+// ---------------------------------------------------------------------------
+
+// Memory is the default, so no setup is needed. Only the exact word "sqlite"
+// switches the suite; an empty or misspelled value deliberately stays on the
+// default rather than failing in a confusing way.
+const REPOSITORY_KIND =
+  process.env.API_REPOSITORY === "sqlite" ? "sqlite" : "memory";
+
+// One line, printed once, so the run itself says which implementation it
+// exercised. Otherwise a green suite would not prove the switch was on.
+console.log(`[api.test] repository under test: ${REPOSITORY_KIND}`);
+
+/**
+ * Build the repository the tests will use.
+ *
+ * ":memory:" is SQLite's throwaway database: openDatabase creates a brand
+ * new, empty one on every call, with the schema already applied, so each test
+ * starts from nothing exactly as a fresh createMemoryRepository() does. The
+ * connection is handed back with the repository because whoever opened it is
+ * the one who has to close it.
+ *
+ * @returns {{ repository: object, db: import("node:sqlite").DatabaseSync | null }}
+ */
+function createTestRepository() {
+  if (REPOSITORY_KIND === "sqlite") {
+    const db = openDatabase(":memory:");
+    return { repository: createSqliteRepository(db), db };
+  }
+
+  return { repository: createMemoryRepository(), db: null };
+}
+
 /**
  * Build the real app (repository + services + routes) and listen on port 0.
  *
  * @returns {Promise<{ baseUrl: string, port: number, stop: () => Promise<void> }>}
  */
 async function startApi() {
-  const repository = createMemoryRepository();
+  // One repository, shared by both services, exactly like src/server.js.
+  const { repository, db } = createTestRepository();
   const services = {
     eventService: createEventService(repository),
     bookingService: createBookingService(repository, createMockPaymentGateway()),
@@ -85,7 +128,15 @@ async function startApi() {
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     port,
-    stop: () => stopServer(server),
+    stop: async () => {
+      // Stop serving first: a request still in flight must never be handed a
+      // closed database. Only then is the connection (if there is one)
+      // closed, so no test leaves a database handle open behind it.
+      await stopServer(server);
+      if (db !== null) {
+        db.close();
+      }
+    },
   };
 }
 
