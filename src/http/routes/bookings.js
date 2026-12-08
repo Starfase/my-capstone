@@ -14,9 +14,10 @@
 //
 // Two rules shape everything below:
 //
-//   1. WHO is asking comes from the request HEADER, never from the body.
-//      readUserId() reads x-user-id. If a client could put userId in the JSON
-//      body, it could pay or cancel somebody else's booking. So the body
+//   1. WHO is asking comes from the Authorization: Bearer <token> header,
+//      never from the body. requireUser() verifies that token and resolves
+//      the caller from the repository. If a client could put userId in the
+//      JSON body, it could pay or cancel somebody else's booking. So the body
 //      allowlist below never includes userId — the key is simply not read.
 //
 //   2. Bodies are copied field by field. A client cannot set amountCents,
@@ -25,16 +26,19 @@
 //
 // Order of events for POST routes, as built by src/http/app.js:
 //   route matched -> JSON body parsed (only when expectsJsonBody is true)
-//   -> THIS handler runs -> readUserId -> service call.
+//   -> THIS handler runs -> requireUser() authenticates the caller ->
+//   service call.
 // So a malformed body is answered with 400 BAD_REQUEST before the handler and
-// before the header is checked. Authentication does NOT run before parsing.
-// A missing x-user-id on a route with expectsJsonBody=true is only reported
-// after the body has been read and parsed successfully.
+// before authentication. Authentication does NOT run before parsing.
+// A missing or invalid Authorization header on a route with
+// expectsJsonBody=true is only reported after the body has been read and
+// parsed successfully.
 //
 // Every success body is an object with one named key, mirroring the error
 // shape {"error": {...}} used by src/http/app.js.
 
-import { readUserId, requireService } from "./requestHelpers.js";
+import { requireService } from "./requestHelpers.js";
+import { requireUser } from "../guards.js";
 
 /**
  * Register a route whose request must carry a JSON body.
@@ -79,6 +83,7 @@ function addJsonRoute(router, method, pattern, handler) {
  */
 export function registerBookingRoutes(router, services) {
   const getBookingService = () => requireService(services, "bookingService");
+  const getRepository = () => requireService(services, "repository");
 
   // -------------------------------------------------------------------------
   // POST /api/bookings — hold seats and create a pending booking. S06.
@@ -88,10 +93,11 @@ export function registerBookingRoutes(router, services) {
     "POST",
     "/api/bookings",
     async (req, params, requestInfo) => {
-      // The caller identifies themselves with the header. The body is already
-      // parsed at this point (see the note at the top of this file); the
-      // header is checked here, before any lookup or write.
-      const userId = readUserId(req);
+      // The caller identifies themselves with a Bearer token. The body is
+      // already parsed at this point (see the note at the top of this file);
+      // authentication is checked here, before any lookup or write.
+      const repository = getRepository();
+      const authUser = await requireUser(req, repository);
       const bookingService = getBookingService();
       const body = requestInfo.body ?? {};
 
@@ -100,7 +106,7 @@ export function registerBookingRoutes(router, services) {
       // and enough seats must be free. userId is taken from the header, never
       // from the body. amountCents and status are computed by the domain.
       const booking = await bookingService.createBooking({
-        userId,
+        userId: authUser.id,
         eventId: body.eventId,
         tierName: body.tierName,
         quantity: body.quantity,
@@ -118,7 +124,8 @@ export function registerBookingRoutes(router, services) {
     "POST",
     "/api/bookings/:reference/pay",
     async (req, params, requestInfo) => {
-      const userId = readUserId(req);
+      const repository = getRepository();
+      const authUser = await requireUser(req, repository);
       const bookingService = getBookingService();
       const body = requestInfo.body ?? {};
 
@@ -127,7 +134,7 @@ export function registerBookingRoutes(router, services) {
       // The service checks existence, ownership, pending status and the
       // one-at-a-time rule, then the gateway decides success or decline.
       const booking = await bookingService.payBooking(params.reference, {
-        userId,
+        userId: authUser.id,
         cardToken: body.cardToken,
       });
 
@@ -146,13 +153,14 @@ export function registerBookingRoutes(router, services) {
     "POST",
     "/api/bookings/:reference/cancel",
     async (req, params) => {
-      const userId = readUserId(req);
+      const repository = getRepository();
+      const authUser = await requireUser(req, repository);
       const bookingService = getBookingService();
 
       // The service checks existence, ownership and pending status, and the
       // repository is the only path that gives the seats back.
       const booking = await bookingService.cancelBooking(params.reference, {
-        userId,
+        userId: authUser.id,
       });
 
       return { statusCode: 200, body: { booking } };

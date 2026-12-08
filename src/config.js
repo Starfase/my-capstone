@@ -1,6 +1,7 @@
 // src/config.js
 // Build 3 Step 4 — shared configuration for the server.
 // Build 5 Step 1 — the path of the SQLite database file.
+// Build 7 Step 1 — authentication token settings.
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,3 +36,17 @@ export const PORT = Number.parseInt(process.env.PORT, 10) || 3000;
  * @type {boolean}
  */
 export const IS_DEV = process.env.NODE_ENV !== "production";
+
+// ---------------------------------------------------------------------------
+// Authentication (Build 7)
+// ---------------------------------------------------------------------------
+//
+// AUTH_TOKEN_SECRET signs and verifies HS256 tokens. It is read from the
+// environment and exported as a (possibly empty) string, so importing this
+// module never throws. src/server.js fails fast at startup when it is blank,
+// which keeps the check at actual server startup rather than at import time.
+//
+// TOKEN_EXPIRY_SECONDS is the lifetime of a signed token: 24 hours.
+export const AUTH_TOKEN_SECRET = (process.env.AUTH_TOKEN_SECRET ?? "").trim();
+
+export const TOKEN_EXPIRY_SECONDS = 24 * 60 * 60;

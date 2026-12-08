@@ -825,4 +825,417 @@ describe("memory repository", () => {
       );
     });
   });
+
+  // -------------------------------------------------------------------------
+  // Users
+  // -------------------------------------------------------------------------
+
+  describe("createUser", () => {
+    it("creates attendee, organizer and staff users", async () => {
+      const { repository } = makeRepository();
+
+      for (const role of ["attendee", "organizer", "staff"]) {
+        const user = await repository.createUser({
+          id: `${role}-user`,
+          email: `${role}@example.com`,
+          passwordHash: `${role}-hash`,
+          role,
+        });
+
+        assert.equal(user.id, `${role}-user`);
+        assert.equal(user.role, role);
+        assert.equal(user.email, `${role}@example.com`);
+        assert.equal(user.passwordHash, `${role}-hash`);
+        assert.equal(user.name, null);
+        assert.equal(typeof user.created, "string");
+      }
+    });
+
+    it("stores and returns a supplied name exactly", async () => {
+      const { repository } = makeRepository();
+
+      const user = await repository.createUser({
+        id: "named-user",
+        name: "  Alice  ",
+        email: "alice@example.com",
+        passwordHash: "alice-hash",
+        role: "attendee",
+      });
+
+      assert.equal(user.name, "  Alice  ");
+      assert.deepEqual(await repository.getUserById("named-user"), user);
+    });
+
+    it("defaults name to null when it is omitted", async () => {
+      const { repository } = makeRepository();
+
+      const user = await repository.createUser({
+        id: "unnamed-user",
+        email: "unnamed@example.com",
+        passwordHash: "unnamed-hash",
+        role: "attendee",
+      });
+
+      assert.equal(user.name, null);
+    });
+
+    it("accepts a null name", async () => {
+      const { repository } = makeRepository();
+
+      const user = await repository.createUser({
+        id: "null-name-user",
+        name: null,
+        email: "null-name@example.com",
+        passwordHash: "null-name-hash",
+        role: "attendee",
+      });
+
+      assert.equal(user.name, null);
+    });
+
+    it("rejects blank and whitespace-only names without changing the store", async () => {
+      const { store, repository } = makeRepository();
+      const before = JSON.stringify([...store.users.values()]);
+
+      for (const name of ["", "   ", "\t\n"]) {
+        await expectDomainError(
+          repository.createUser({
+            id: `blank-name-${name.length}`,
+            name,
+            email: `blank-${name.length}@example.com`,
+            passwordHash: "hash",
+            role: "attendee",
+          }),
+          ErrorCode.VALIDATION,
+        );
+      }
+
+      assert.equal(JSON.stringify([...store.users.values()]), before);
+    });
+
+    it("rejects non-string names without changing the store", async () => {
+      const { store, repository } = makeRepository();
+      const before = JSON.stringify([...store.users.values()]);
+
+      for (const name of [123, {}, [], true]) {
+        await expectDomainError(
+          repository.createUser({
+            id: `non-string-name-${String(name)}`,
+            name,
+            email: `${String(name)}@example.com`,
+            passwordHash: "hash",
+            role: "attendee",
+          }),
+          ErrorCode.VALIDATION,
+        );
+      }
+
+      assert.equal(JSON.stringify([...store.users.values()]), before);
+    });
+
+    it("rejects invalid roles and invalid user fields without changing the store", async () => {
+      const { store, repository } = makeRepository();
+      const before = JSON.stringify([...store.users.values()]);
+
+      const invalidUsers = [
+        { id: "bad", email: "bad@example.com", passwordHash: "hash", role: "admin" },
+        { id: "", email: "bad@example.com", passwordHash: "hash", role: "attendee" },
+        { id: 123, email: "bad@example.com", passwordHash: "hash", role: "attendee" },
+        { id: "bad", email: 123, passwordHash: "hash", role: "attendee" },
+        { id: "bad", email: "bad@example.com", passwordHash: 123, role: "attendee" },
+      ];
+
+      for (const input of invalidUsers) {
+        await expectDomainError(repository.createUser(input), ErrorCode.VALIDATION);
+      }
+
+      assert.equal(JSON.stringify([...store.users.values()]), before);
+    });
+
+    it("rejects duplicate user ids without overwriting the existing user", async () => {
+      const { store, repository } = makeRepository();
+
+      const first = await repository.createUser({
+        id: "duplicate-id",
+        email: "first@example.com",
+        passwordHash: "first-hash",
+        role: "attendee",
+      });
+
+      const before = JSON.stringify([...store.users.values()]);
+
+      await expectDomainError(
+        repository.createUser({
+          id: "duplicate-id",
+          email: "second@example.com",
+          passwordHash: "second-hash",
+          role: "organizer",
+        }),
+        ErrorCode.VALIDATION,
+      );
+
+      assert.equal(JSON.stringify([...store.users.values()]), before);
+      assert.deepEqual(await repository.getUserById("duplicate-id"), first);
+    });
+
+    it("rejects duplicate emails case-insensitively", async () => {
+      const { repository } = makeRepository();
+
+      await repository.createUser({
+        id: "user-1",
+        email: "User@Example.com",
+        passwordHash: "hash-1",
+        role: "attendee",
+      });
+
+      await expectDomainError(
+        repository.createUser({
+          id: "user-2",
+          email: "user@example.com",
+          passwordHash: "hash-2",
+          role: "attendee",
+        }),
+        ErrorCode.EMAIL_TAKEN,
+      );
+    });
+
+    it("allows multiple users with a null email", async () => {
+      const { repository } = makeRepository();
+
+      await repository.createUser({
+        id: "null-email-1",
+        email: null,
+        passwordHash: null,
+        role: "attendee",
+      });
+      await repository.createUser({
+        id: "null-email-2",
+        email: null,
+        passwordHash: null,
+        role: "attendee",
+      });
+
+      assert.equal((await repository.getUserById("null-email-1")).email, null);
+      assert.equal((await repository.getUserById("null-email-2")).email, null);
+    });
+
+    it("retrieves users by id and case-insensitive email", async () => {
+      const { repository } = makeRepository();
+      const created = await repository.createUser({
+        id: "lookup-user",
+        email: "Lookup@Example.com",
+        passwordHash: "lookup-hash",
+        role: "staff",
+      });
+
+      assert.deepEqual(await repository.getUserById("lookup-user"), created);
+      assert.deepEqual(
+        await repository.getUserByEmail("lookup@example.com"),
+        created,
+      );
+    });
+  });
+
+  describe("ensureUser", () => {
+    it("preserves an existing user's fields", async () => {
+      const { repository } = makeRepository();
+      const created = await repository.createUser({
+        id: "existing-user",
+        email: "existing@example.com",
+        passwordHash: "existing-hash",
+        role: "organizer",
+      });
+
+      const ensured = await repository.ensureUser("existing-user");
+      assert.deepEqual(ensured, created);
+    });
+
+    it("creates a missing user with attendee defaults", async () => {
+      const { repository } = makeRepository();
+
+      const ensured = await repository.ensureUser("missing-user");
+      assert.equal(ensured.id, "missing-user");
+      assert.equal(ensured.name, null);
+      assert.equal(ensured.email, null);
+      assert.equal(ensured.passwordHash, null);
+      assert.equal(ensured.role, "attendee");
+      assert.equal(typeof ensured.created, "string");
+    });
+
+    it("rejects blank or non-string ids", async () => {
+      const { repository } = makeRepository();
+
+      for (const id of ["", "   ", 123, null, undefined]) {
+        await expectDomainError(repository.ensureUser(id), ErrorCode.VALIDATION);
+      }
+    });
+  });
+
+  describe("organizer-owned events", () => {
+    it("lists owned events including drafts", async () => {
+      const { repository } = makeRepository();
+
+      await repository.createUser({
+        id: "organizer-1",
+        email: "org1@example.com",
+        passwordHash: "hash-1",
+        role: "organizer",
+      });
+      await repository.createUser({
+        id: "organizer-2",
+        email: "org2@example.com",
+        passwordHash: "hash-2",
+        role: "organizer",
+      });
+
+      const draft = await repository.createEvent(VALID_EVENT, "organizer-1");
+      const published = await repository.createEvent(
+        { ...VALID_EVENT, title: "Published Event" },
+        "organizer-1",
+      );
+      await repository.addTier(published.id, GENERAL);
+      await repository.publishEvent(published.id);
+
+      const other = await repository.createEvent(
+        { ...VALID_EVENT, title: "Other Event" },
+        "organizer-2",
+      );
+      await repository.addTier(other.id, GENERAL);
+      await repository.publishEvent(other.id);
+
+      const unowned = await repository.createEvent({
+        ...VALID_EVENT,
+        title: "Unowned Event",
+      });
+
+      assert.equal((await repository.getEvent(draft.id)).organizerId, "organizer-1");
+      assert.equal((await repository.getEvent(unowned.id)).organizerId, null);
+
+      const owned = await repository.listEventsByOwner("organizer-1");
+      assert.equal(owned.length, 2);
+      assert.ok(owned.some((event) => event.id === draft.id && event.published === false));
+      assert.ok(owned.some((event) => event.id === published.id && event.published === true));
+      assert.ok(!owned.some((event) => event.id === other.id));
+      assert.ok(!owned.some((event) => event.id === unowned.id));
+    });
+
+    it("rejects nonexistent organizers", async () => {
+      const { repository } = makeRepository();
+
+      await expectDomainError(
+        repository.createEvent(VALID_EVENT, "missing-organizer"),
+        ErrorCode.NOT_FOUND,
+      );
+    });
+  });
+
+  describe("cloning", () => {
+    it("returns clones for users and events", async () => {
+      const { repository } = makeRepository();
+      const user = await repository.createUser({
+        id: "clone-user",
+        email: "clone@example.com",
+        passwordHash: "clone-hash",
+        role: "attendee",
+      });
+      user.email = "changed@example.com";
+
+      const storedUser = await repository.getUserById("clone-user");
+      assert.equal(storedUser.email, "clone@example.com");
+
+      const event = await repository.createEvent(VALID_EVENT, "clone-user");
+      // inventory.createEvent checks that the organizer exists in store.users.
+      event.title = "Changed by caller";
+
+      const storedEvent = await repository.getEvent(event.id);
+      assert.equal(storedEvent.title, VALID_EVENT.title);
+    });
+
+    it("returns defensive copies from listEventsByOwner", async () => {
+      const { repository } = makeRepository();
+      await repository.createUser({
+        id: "owner",
+        email: "owner@example.com",
+        passwordHash: "owner-hash",
+        role: "organizer",
+      });
+
+      const event = await repository.createEvent(VALID_EVENT, "owner");
+      await repository.addTier(event.id, GENERAL);
+
+      const [listed] = await repository.listEventsByOwner("owner");
+      listed.title = "Mutated by caller";
+      listed.tiers.push({ id: "fake-tier", name: "Fake" });
+
+      const [listedAgain] = await repository.listEventsByOwner("owner");
+      assert.equal(listedAgain.title, VALID_EVENT.title);
+      assert.equal(listedAgain.tiers.length, 1);
+    });
+  });
+
+  describe("booking-time user upsert", () => {
+    it("creates a missing attendee user when booking", async () => {
+      const { repository } = makeRepository();
+      const event = await seedPublishedEvent(repository);
+
+      const booking = await repository.createBooking({
+        userId: "new-booker",
+        eventId: event.id,
+        tierName: GENERAL.name,
+        quantity: 1,
+      });
+
+      assert.equal(booking.userId, "new-booker");
+
+      const user = await repository.getUserById("new-booker");
+      assert.equal(user.id, "new-booker");
+      assert.equal(user.name, null);
+      assert.equal(user.email, null);
+      assert.equal(user.passwordHash, null);
+      assert.equal(user.role, "attendee");
+    });
+
+    it("preserves an existing user when booking", async () => {
+      const { repository } = makeRepository();
+      const existing = await repository.createUser({
+        id: "existing-booker",
+        email: "booker@example.com",
+        passwordHash: "existing-hash",
+        role: "organizer",
+      });
+
+      const event = await seedPublishedEvent(repository);
+      await repository.createBooking({
+        userId: "existing-booker",
+        eventId: event.id,
+        tierName: GENERAL.name,
+        quantity: 1,
+      });
+
+      assert.deepEqual(await repository.getUserById("existing-booker"), existing);
+    });
+
+    it("does not leave a user behind when booking fails", async () => {
+      const { store, repository } = makeRepository();
+      const event = await seedPublishedEvent(repository, {
+        name: "General",
+        priceCents: 500000,
+        capacity: 1,
+      });
+      const before = JSON.stringify([...store.users.values()]);
+
+      await expectDomainError(
+        repository.createBooking({
+          userId: "failed-booker",
+          eventId: event.id,
+          tierName: GENERAL.name,
+          quantity: 2,
+        }),
+        ErrorCode.SOLD_OUT,
+      );
+
+      assert.equal(JSON.stringify([...store.users.values()]), before);
+      assert.equal(await repository.getUserById("failed-booker"), null);
+    });
+  });
 });

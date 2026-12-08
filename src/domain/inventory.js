@@ -28,6 +28,7 @@ const VALID_STATUSES = Object.freeze([
 
 export function createStore() {
   return {
+    users: new Map(),
     events: new Map(),
     bookings: new Map(),
     waitlists: new Map(),
@@ -73,8 +74,12 @@ export function normalizeEventInput(event) {
   };
 }
 
-export function createEvent(store, event) {
+export function createEvent(store, event, organizerId = null) {
   const normalized = normalizeEventInput(event);
+
+  if (organizerId !== null && !store.users.has(organizerId)) {
+    throw new DomainError("user not found", ErrorCode.NOT_FOUND);
+  }
 
   const id = newId();
   const newEvent = {
@@ -85,6 +90,7 @@ export function createEvent(store, event) {
     date: normalized.date,
     published: false,
     tiers: [],
+    organizerId,
   };
 
   store.events.set(id, newEvent);

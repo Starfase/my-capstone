@@ -39,6 +39,69 @@ const SCHEMA_PATH = fileURLToPath(new URL("./schema.sql", import.meta.url));
 const MEMORY_PATH = ":memory:";
 
 /**
+ * Build 7 migration for databases created by earlier builds.
+ *
+ * Adds authentication and event-ownership columns without deleting or
+ * recreating any data. Foreign keys are already enabled by the caller before
+ * this runs. The whole migration is one transaction, and every step is
+ * guarded by a column/index existence check, so it is safe to run repeatedly.
+ *
+ * @param {import("node:sqlite").DatabaseSync} db
+ * @throws {Error} if the migration cannot be applied
+ */
+function migrateBuild7(db) {
+  let began = false;
+  /** @type {Set<string>} */
+  let userColumns;
+  /** @type {Set<string>} */
+  let eventColumns;
+
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    began = true;
+
+    userColumns = new Set(
+      db.prepare("PRAGMA table_info(users)").all().map((row) => row.name),
+    );
+    eventColumns = new Set(
+      db.prepare("PRAGMA table_info(events)").all().map((row) => row.name),
+    );
+
+    if (!userColumns.has("email")) {
+      db.exec("ALTER TABLE users ADD COLUMN email TEXT");
+    }
+    if (!userColumns.has("password_hash")) {
+      db.exec("ALTER TABLE users ADD COLUMN password_hash TEXT");
+    }
+    if (!userColumns.has("role")) {
+      db.exec(
+        "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'attendee' CHECK (role IN ('attendee', 'organizer', 'staff'))",
+      );
+    }
+    if (!eventColumns.has("organizer_id")) {
+      db.exec("ALTER TABLE events ADD COLUMN organizer_id TEXT REFERENCES users(id)");
+    }
+
+    // Created only after the email column exists, so old databases do not fail
+    // before the migration can add it.
+    db.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS users_email_ci ON users(lower(email)) WHERE email IS NOT NULL;",
+    );
+
+    db.exec("COMMIT");
+  } catch (error) {
+    if (began) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Preserve the original migration error.
+      }
+    }
+    throw error;
+  }
+}
+
+/**
  * Open a database, enable foreign keys, apply the schema and return it.
  *
  * @param {string} path A database file path, or ":memory:" for a throwaway
@@ -83,6 +146,11 @@ export function openDatabase(path) {
     // The schema is run on this very connection, so the tables exist the
     // moment the caller gets the handle back.
     db.exec(schema);
+
+    // Build 7 migration: add authentication and event-ownership columns to
+    // databases created by earlier builds. This is idempotent and runs inside
+    // one transaction so a failure cannot leave a half-migrated database.
+    migrateBuild7(db);
 
     return db;
   } catch (error) {

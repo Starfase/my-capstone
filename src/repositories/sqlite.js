@@ -48,6 +48,7 @@ import {
 const SQLITE_CONSTRAINT = 19;
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
 const SQLITE_CONSTRAINT_FOREIGNKEY = 787;
+const SQLITE_CONSTRAINT_PRIMARYKEY = 1555;
 
 // A reference is 8 characters from a 32-character alphabet, so a clash is
 // about one in a thousand million. It is handled anyway: `reference` is
@@ -69,6 +70,20 @@ function constraintKind(error) {
     return undefined;
   }
   return errcode;
+}
+
+/**
+ * True when the error is the users_email_ci unique-index violation.
+ *
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function isUsersEmailUniqueViolation(error) {
+  if (constraintKind(error) !== SQLITE_CONSTRAINT_UNIQUE) {
+    return false;
+  }
+  const text = String(error?.message ?? error?.errstr ?? "");
+  return text.includes("users_email_ci");
 }
 
 /**
@@ -95,6 +110,24 @@ function toEvent(row, tierRows) {
     date: row.date,
     published: row.published === 1,
     tiers: tierRows.map(toTier),
+    organizerId: row.organizer_id,
+  };
+}
+
+/**
+ * Turn one users row into the object memory.js returns.
+ *
+ * @param {object} row
+ * @returns {object}
+ */
+function toUser(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    passwordHash: row.password_hash,
+    role: row.role,
+    created: row.created,
   };
 }
 
@@ -196,16 +229,16 @@ export function createSqliteRepository(db, { beforeBookingWrite } = {}) {
   // the SQL, so doing it here rather than on every call keeps the methods
   // short and the queries in one place.
   const insertEvent = db.prepare(`
-    INSERT INTO events (id, title, city, venue, date, published)
-    VALUES (?, ?, ?, ?, ?, 0)
+    INSERT INTO events (id, title, city, venue, date, published, organizer_id)
+    VALUES (?, ?, ?, ?, ?, 0, ?)
   `);
   const selectEvent = db.prepare(`
-    SELECT id, title, city, venue, date, published
+    SELECT id, title, city, venue, date, published, organizer_id
     FROM events
     WHERE id = ?
   `);
   const selectAllEvents = db.prepare(`
-    SELECT id, title, city, venue, date, published
+    SELECT id, title, city, venue, date, published, organizer_id
     FROM events
     ORDER BY rowid
   `);
@@ -244,8 +277,22 @@ export function createSqliteRepository(db, { beforeBookingWrite } = {}) {
   const selectBookingStatus = db.prepare(`
     SELECT status FROM bookings WHERE reference = ?
   `);
+  const selectUserById = db.prepare(`
+    SELECT id, name, email, password_hash, role, created
+    FROM users
+    WHERE id = ?
+  `);
+  const selectUserByEmail = db.prepare(`
+    SELECT id, name, email, password_hash, role, created
+    FROM users
+    WHERE lower(email) = lower(?)
+  `);
   const insertUser = db.prepare(`
     INSERT INTO users (id) VALUES (?) ON CONFLICT(id) DO NOTHING
+  `);
+  const insertUserFull = db.prepare(`
+    INSERT INTO users (id, name, email, password_hash, role)
+    VALUES (?, ?, ?, ?, ?)
   `);
   // The seat reservation. Relative (`sold = sold + ?`) so it adds to the
   // stored count instead of replacing it, and conditional (`sold + ? <=
@@ -350,6 +397,17 @@ export function createSqliteRepository(db, { beforeBookingWrite } = {}) {
     }
   }
 
+  /**
+   * Synchronous upsert used by both ensureUser and createBooking.
+   *
+   * @param {string} id
+   * @returns {object}
+   */
+  function ensureUserRow(id) {
+    insertUser.run(id);
+    return toUser(selectUserById.get(id));
+  }
+
   return {
     // -----------------------------------------------------------------------
     // Events
@@ -367,17 +425,34 @@ export function createSqliteRepository(db, { beforeBookingWrite } = {}) {
      * @returns {Promise<object>} the saved event (unpublished, no tiers)
      * @throws {DomainError} VALIDATION for a blank title/city/venue or a bad date
      */
-    async createEvent(event) {
+    async createEvent(event, organizerId = null) {
       const normalized = normalizeEventInput(event);
+
+      if (organizerId !== null && organizerId !== undefined) {
+        if (typeof organizerId !== "string" || organizerId.trim() === "") {
+          throw new DomainError("user not found", ErrorCode.NOT_FOUND);
+        }
+      } else {
+        organizerId = null;
+      }
+
       const id = newId();
 
-      insertEvent.run(
-        id,
-        normalized.title,
-        normalized.city,
-        normalized.venue,
-        normalized.date,
-      );
+      try {
+        insertEvent.run(
+          id,
+          normalized.title,
+          normalized.city,
+          normalized.venue,
+          normalized.date,
+          organizerId,
+        );
+      } catch (error) {
+        if (constraintKind(error) === SQLITE_CONSTRAINT_FOREIGNKEY) {
+          throw new DomainError("user not found", ErrorCode.NOT_FOUND);
+        }
+        throw error;
+      }
 
       const row = selectEvent.get(id);
       return toEvent(row, []);
@@ -573,6 +648,123 @@ export function createSqliteRepository(db, { beforeBookingWrite } = {}) {
       return summaries;
     },
 
+    /**
+     * List every event owned by one organizer, including unpublished drafts.
+     *
+     * @param {string} ownerId
+     * @returns {Promise<object[]>} events in insertion order
+     */
+    async listEventsByOwner(ownerId) {
+      const owned = [];
+      for (const row of selectAllEvents.all()) {
+        if (row.organizer_id === ownerId) {
+          owned.push(toEvent(row, selectTiersForEvent.all(row.id)));
+        }
+      }
+      return owned;
+    },
+
+    // -----------------------------------------------------------------------
+    // Users
+    // -----------------------------------------------------------------------
+
+    /**
+     * Create a user with the given id, email, password hash and role.
+     *
+     * @param {{ id: string, email: string | null, passwordHash: string | null, role: string }} input
+     * @returns {Promise<object>} the created user
+     * @throws {DomainError} VALIDATION for invalid input or a duplicate id,
+     *   EMAIL_TAKEN for a duplicate email
+     */
+    async createUser({ id, name = null, email, passwordHash, role } = {}) {
+      if (typeof id !== "string" || id.trim() === "") {
+        throw new DomainError("user id must be a non-blank string", ErrorCode.VALIDATION);
+      }
+      if (name !== null && typeof name !== "string") {
+        throw new DomainError("user name must be a string or null", ErrorCode.VALIDATION);
+      }
+      if (typeof name === "string" && name.trim() === "") {
+        throw new DomainError("user name must not be blank", ErrorCode.VALIDATION);
+      }
+      if (email !== null && typeof email !== "string") {
+        throw new DomainError("user email must be a string or null", ErrorCode.VALIDATION);
+      }
+      if (passwordHash !== null && typeof passwordHash !== "string") {
+        throw new DomainError("user password hash must be a string or null", ErrorCode.VALIDATION);
+      }
+
+      const allowedRoles = ["attendee", "organizer", "staff"];
+      if (!allowedRoles.includes(role)) {
+        throw new DomainError("invalid user role", ErrorCode.VALIDATION);
+      }
+
+      if (selectUserById.get(id)) {
+        throw new DomainError("user id already exists", ErrorCode.VALIDATION);
+      }
+      if (email !== null && selectUserByEmail.get(email)) {
+        throw new DomainError("email is already in use", ErrorCode.EMAIL_TAKEN);
+      }
+
+      try {
+        insertUserFull.run(
+          id,
+          name,
+          email,
+          passwordHash,
+          role,
+        );
+      } catch (error) {
+        if (isUsersEmailUniqueViolation(error)) {
+          throw new DomainError("email is already in use", ErrorCode.EMAIL_TAKEN);
+        }
+        if (constraintKind(error) === SQLITE_CONSTRAINT_PRIMARYKEY) {
+          throw new DomainError("user id already exists", ErrorCode.VALIDATION);
+        }
+        throw error;
+      }
+
+      return toUser(selectUserById.get(id));
+    },
+
+    /**
+     * Look up a user by email, ignoring case.
+     *
+     * @param {string} email
+     * @returns {Promise<object | null>} null when no such user exists
+     */
+    async getUserByEmail(email) {
+      if (typeof email !== "string") {
+        return null;
+      }
+      const row = selectUserByEmail.get(email);
+      return row ? toUser(row) : null;
+    },
+
+    /**
+     * Look up a user by id.
+     *
+     * @param {string} id
+     * @returns {Promise<object | null>} null when no such user exists
+     */
+    async getUserById(id) {
+      const row = selectUserById.get(id);
+      return row ? toUser(row) : null;
+    },
+
+    /**
+     * Create a minimal attendee user if one does not already exist.
+     *
+     * @param {string} id
+     * @returns {Promise<object>} the user (existing or newly created)
+     */
+    async ensureUser(id) {
+      if (typeof id !== "string" || id.trim() === "") {
+        throw new DomainError("user id must be a non-blank string", ErrorCode.VALIDATION);
+      }
+
+      return ensureUserRow(id);
+    },
+
     // -----------------------------------------------------------------------
     // Bookings
     // -----------------------------------------------------------------------
@@ -661,7 +853,7 @@ export function createSqliteRepository(db, { beforeBookingWrite } = {}) {
       };
 
       return withWriteTransaction(db, () => {
-        insertUser.run(userId);
+        ensureUserRow(userId);
 
         // The database decides and reserves the seats in one statement: it
         // adds `quantity` to sold only if the row still has room for it.

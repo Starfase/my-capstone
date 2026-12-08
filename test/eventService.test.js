@@ -1,12 +1,14 @@
 // test/eventService.test.js
 // Build 4 Step 4 — the event service.
+// Build 7 — organizer ownership for tiers, publishing and unpublishing.
 //
 // The service is tested over the real memory repository (it is in memory, so
 // no network or fake data layer is needed) plus one fake repository that
 // proves the public-only rule and the dependency injection.
 //
 // Cases map to S02 (create), S03 (tiers), S04 (publish/unpublish) and S05
-// (search, filter, sort) from docs/build-2.md and docs/build-4.md.
+// (search, filter, sort) from docs/build-2.md and docs/build-4.md, plus the
+// Build 7 ownership rule.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -27,13 +29,33 @@ const GENERAL = Object.freeze({
   capacity: 100,
 });
 
+const ORGANIZER_ID = "organizer-1";
+const OTHER_ORGANIZER_ID = "organizer-2";
+
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-function makeService() {
+async function makeService() {
   const repository = createMemoryRepository();
-  return { repository, service: createEventService(repository) };
+
+  await repository.createUser({
+    id: ORGANIZER_ID,
+    name: "Organizer One",
+    email: "organizer1@example.com",
+    passwordHash: null,
+    role: "organizer",
+  });
+  await repository.createUser({
+    id: OTHER_ORGANIZER_ID,
+    name: "Organizer Two",
+    email: "organizer2@example.com",
+    passwordHash: null,
+    role: "organizer",
+  });
+
+  const service = createEventService(repository);
+  return { repository, service };
 }
 
 async function expectDomainError(promise, code) {
@@ -47,10 +69,18 @@ async function expectDomainError(promise, code) {
   return error;
 }
 
-async function seedPublished(service, eventInput = {}, tier = GENERAL) {
-  const event = await service.createEvent({ ...EVENT, ...eventInput });
-  await service.addTier(event.id, tier);
-  return service.publishEvent(event.id);
+async function seedPublished(
+  service,
+  eventInput = {},
+  tier = GENERAL,
+  organizerId = ORGANIZER_ID,
+) {
+  const event = await service.createEvent(
+    { ...EVENT, ...eventInput },
+    organizerId,
+  );
+  await service.addTier(event.id, tier, organizerId);
+  return service.publishEvent(event.id, organizerId);
 }
 
 function titles(events) {
@@ -88,13 +118,15 @@ describe("event service", () => {
     });
 
     it("two services do not share data", async () => {
-      const first = createEventService(createMemoryRepository());
-      const second = createEventService(createMemoryRepository());
+      const first = await makeService();
+      const second = await makeService();
 
-      await seedPublished(first, { title: "Only In First" });
+      await seedPublished(first.service, { title: "Only In First" });
 
-      assert.deepEqual(titles(await first.searchEvents()), ["Only In First"]);
-      assert.deepEqual(await second.searchEvents(), []);
+      assert.deepEqual(titles(await first.service.searchEvents()), [
+        "Only In First",
+      ]);
+      assert.deepEqual(await second.service.searchEvents(), []);
     });
   });
 
@@ -104,7 +136,7 @@ describe("event service", () => {
 
   describe("createEvent", () => {
     it("saves a draft event that is not public", async () => {
-      const { repository, service } = makeService();
+      const { repository, service } = await makeService();
 
       const event = await service.createEvent(EVENT);
 
@@ -117,7 +149,7 @@ describe("event service", () => {
     });
 
     it("rejects invalid events and changes nothing", async () => {
-      const { repository, service } = makeService();
+      const { repository, service } = await makeService();
 
       const invalidEvents = [
         { ...EVENT, title: "" },
@@ -134,7 +166,7 @@ describe("event service", () => {
     });
 
     it("requires a venue", async () => {
-      const { repository, service } = makeService();
+      const { repository, service } = await makeService();
 
       await expectDomainError(
         service.createEvent({
@@ -154,7 +186,7 @@ describe("event service", () => {
     });
 
     it("rejects invalid input shapes instead of throwing a TypeError", async () => {
-      const { repository, service } = makeService();
+      const { repository, service } = await makeService();
 
       const invalidShapes = [null, [], "an event", 42, undefined];
 
@@ -176,27 +208,31 @@ describe("event service", () => {
 
   describe("addTier", () => {
     it("adds a tier with zero sold and 100 seats left", async () => {
-      const { service } = makeService();
-      const event = await service.createEvent(EVENT);
+      const { service } = await makeService();
+      const event = await service.createEvent(EVENT, ORGANIZER_ID);
 
-      const tier = await service.addTier(event.id, {
-        name: "General",
-        priceCents: 500000,
-        capacity: 100,
-      });
+      const tier = await service.addTier(
+        event.id,
+        {
+          name: "General",
+          priceCents: 500000,
+          capacity: 100,
+        },
+        ORGANIZER_ID,
+      );
 
       assert.equal(tier.sold, 0);
       assert.equal(tier.capacity, 100);
 
-      await service.publishEvent(event.id);
+      await service.publishEvent(event.id, ORGANIZER_ID);
       const [summary] = await service.searchEvents();
       assert.equal(summary.seatsLeft, 100);
       assert.equal(summary.cheapestPriceCents, 500000);
     });
 
     it("rejects invalid prices and capacities and changes nothing", async () => {
-      const { repository, service } = makeService();
-      const event = await service.createEvent(EVENT);
+      const { repository, service } = await makeService();
+      const event = await service.createEvent(EVENT, ORGANIZER_ID);
 
       const invalidTiers = [
         { name: "VIP", priceCents: 12.5, capacity: 10 },
@@ -207,7 +243,7 @@ describe("event service", () => {
 
       for (const tier of invalidTiers) {
         await expectDomainError(
-          service.addTier(event.id, tier),
+          service.addTier(event.id, tier, ORGANIZER_ID),
           ErrorCode.VALIDATION,
         );
       }
@@ -216,21 +252,21 @@ describe("event service", () => {
     });
 
     it("rejects an unknown event", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
 
       await expectDomainError(
-        service.addTier("no-such-event", GENERAL),
+        service.addTier("no-such-event", GENERAL, ORGANIZER_ID),
         ErrorCode.NOT_FOUND,
       );
     });
 
     it("rejects a duplicate tier name on the same event", async () => {
-      const { repository, service } = makeService();
-      const event = await service.createEvent(EVENT);
-      await service.addTier(event.id, GENERAL);
+      const { repository, service } = await makeService();
+      const event = await service.createEvent(EVENT, ORGANIZER_ID);
+      await service.addTier(event.id, GENERAL, ORGANIZER_ID);
 
       await expectDomainError(
-        service.addTier(event.id, { ...GENERAL }),
+        service.addTier(event.id, { ...GENERAL }, ORGANIZER_ID),
         ErrorCode.VALIDATION,
       );
 
@@ -238,14 +274,14 @@ describe("event service", () => {
     });
 
     it("rejects invalid tier shapes instead of throwing a TypeError", async () => {
-      const { repository, service } = makeService();
-      const event = await service.createEvent(EVENT);
+      const { repository, service } = await makeService();
+      const event = await service.createEvent(EVENT, ORGANIZER_ID);
 
       const invalidShapes = [null, [], "General", 42];
 
       for (const tier of invalidShapes) {
         await expectDomainError(
-          service.addTier(event.id, tier),
+          service.addTier(event.id, tier, ORGANIZER_ID),
           ErrorCode.VALIDATION,
         );
       }
@@ -260,24 +296,24 @@ describe("event service", () => {
 
   describe("publishEvent and unpublishEvent", () => {
     it("publishing an event with at least one tier makes it searchable", async () => {
-      const { service } = makeService();
-      const event = await service.createEvent(EVENT);
-      await service.addTier(event.id, GENERAL);
+      const { service } = await makeService();
+      const event = await service.createEvent(EVENT, ORGANIZER_ID);
+      await service.addTier(event.id, GENERAL, ORGANIZER_ID);
 
       assert.deepEqual(await service.searchEvents(), []);
 
-      const published = await service.publishEvent(event.id);
+      const published = await service.publishEvent(event.id, ORGANIZER_ID);
 
       assert.equal(published.published, true);
       assert.deepEqual(titles(await service.searchEvents()), [EVENT.title]);
     });
 
     it("refuses to publish an event without tiers and changes nothing", async () => {
-      const { repository, service } = makeService();
-      const event = await service.createEvent(EVENT);
+      const { repository, service } = await makeService();
+      const event = await service.createEvent(EVENT, ORGANIZER_ID);
 
       await expectDomainError(
-        service.publishEvent(event.id),
+        service.publishEvent(event.id, ORGANIZER_ID),
         ErrorCode.INVALID_STATE,
       );
 
@@ -286,10 +322,10 @@ describe("event service", () => {
     });
 
     it("rejects an unknown id when publishing", async () => {
-      const { repository, service } = makeService();
+      const { repository, service } = await makeService();
 
       await expectDomainError(
-        service.publishEvent("no-such-event"),
+        service.publishEvent("no-such-event", ORGANIZER_ID),
         ErrorCode.NOT_FOUND,
       );
 
@@ -297,12 +333,12 @@ describe("event service", () => {
     });
 
     it("unpublishing an event removes it from public search", async () => {
-      const { repository, service } = makeService();
+      const { repository, service } = await makeService();
       const event = await seedPublished(service);
 
       assert.deepEqual(titles(await service.searchEvents()), [EVENT.title]);
 
-      const unpublished = await service.unpublishEvent(event.id);
+      const unpublished = await service.unpublishEvent(event.id, ORGANIZER_ID);
 
       assert.equal(unpublished.published, false);
       assert.deepEqual(await service.searchEvents(), []);
@@ -314,22 +350,139 @@ describe("event service", () => {
     });
 
     it("rejects an unknown id when unpublishing", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
 
       await expectDomainError(
-        service.unpublishEvent("no-such-event"),
+        service.unpublishEvent("no-such-event", ORGANIZER_ID),
         ErrorCode.NOT_FOUND,
       );
     });
 
     it("never shows drafts in public search, even when the text matches", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
 
-      await service.createEvent({ ...EVENT, title: "Hidden Draft Party" });
+      await service.createEvent(
+        { ...EVENT, title: "Hidden Draft Party" },
+        ORGANIZER_ID,
+      );
       await seedPublished(service, { title: "Public Party" });
 
       assert.deepEqual(titles(await service.searchEvents({ q: "Hidden" })), []);
       assert.deepEqual(titles(await service.searchEvents()), ["Public Party"]);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Build 7: organizer ownership
+  // -------------------------------------------------------------------------
+
+  describe("event ownership", () => {
+    it("allows the owner to add a tier, publish and unpublish", async () => {
+      const { service } = await makeService();
+      const event = await service.createEvent(EVENT, ORGANIZER_ID);
+
+      const tier = await service.addTier(event.id, GENERAL, ORGANIZER_ID);
+      assert.equal(tier.name, GENERAL.name);
+
+      const published = await service.publishEvent(event.id, ORGANIZER_ID);
+      assert.equal(published.published, true);
+
+      const unpublished = await service.unpublishEvent(event.id, ORGANIZER_ID);
+      assert.equal(unpublished.published, false);
+    });
+
+    it("forbids another organizer from all three operations", async () => {
+      const { repository, service } = await makeService();
+      const event = await service.createEvent(EVENT, ORGANIZER_ID);
+
+      await expectDomainError(
+        service.addTier(event.id, GENERAL, OTHER_ORGANIZER_ID),
+        ErrorCode.FORBIDDEN,
+      );
+      await expectDomainError(
+        service.publishEvent(event.id, OTHER_ORGANIZER_ID),
+        ErrorCode.FORBIDDEN,
+      );
+      await expectDomainError(
+        service.unpublishEvent(event.id, OTHER_ORGANIZER_ID),
+        ErrorCode.FORBIDDEN,
+      );
+
+      const stored = await repository.getEvent(event.id);
+      assert.equal(stored.tiers.length, 0);
+      assert.equal(stored.published, false);
+    });
+
+    it("forbids modifying an event with no organizer", async () => {
+      const { repository, service } = await makeService();
+      const event = await service.createEvent(EVENT);
+      assert.equal(event.organizerId, null);
+
+      await expectDomainError(
+        service.addTier(event.id, GENERAL, ORGANIZER_ID),
+        ErrorCode.FORBIDDEN,
+      );
+      await expectDomainError(
+        service.publishEvent(event.id, ORGANIZER_ID),
+        ErrorCode.FORBIDDEN,
+      );
+      await expectDomainError(
+        service.unpublishEvent(event.id, ORGANIZER_ID),
+        ErrorCode.FORBIDDEN,
+      );
+
+      const stored = await repository.getEvent(event.id);
+      assert.equal(stored.tiers.length, 0);
+      assert.equal(stored.published, false);
+    });
+
+    it("returns NOT_FOUND for an unknown event for all three operations", async () => {
+      const { service } = await makeService();
+
+      await expectDomainError(
+        service.addTier("no-such-event", GENERAL, ORGANIZER_ID),
+        ErrorCode.NOT_FOUND,
+      );
+      await expectDomainError(
+        service.publishEvent("no-such-event", ORGANIZER_ID),
+        ErrorCode.NOT_FOUND,
+      );
+      await expectDomainError(
+        service.unpublishEvent("no-such-event", ORGANIZER_ID),
+        ErrorCode.NOT_FOUND,
+      );
+    });
+
+    it("leaves tiers and publication state unchanged after rejected attempts", async () => {
+      const { repository, service } = await makeService();
+      const draft = await service.createEvent(EVENT, ORGANIZER_ID);
+
+      await expectDomainError(
+        service.addTier(draft.id, GENERAL, OTHER_ORGANIZER_ID),
+        ErrorCode.FORBIDDEN,
+      );
+      await expectDomainError(
+        service.publishEvent(draft.id, OTHER_ORGANIZER_ID),
+        ErrorCode.FORBIDDEN,
+      );
+      await expectDomainError(
+        service.unpublishEvent(draft.id, OTHER_ORGANIZER_ID),
+        ErrorCode.FORBIDDEN,
+      );
+
+      const storedDraft = await repository.getEvent(draft.id);
+      assert.equal(storedDraft.tiers.length, 0);
+      assert.equal(storedDraft.published, false);
+
+      const published = await seedPublished(service);
+      await expectDomainError(
+        service.unpublishEvent(published.id, OTHER_ORGANIZER_ID),
+        ErrorCode.FORBIDDEN,
+      );
+
+      const storedPublished = await repository.getEvent(published.id);
+      assert.equal(storedPublished.published, true);
+      assert.equal(storedPublished.tiers.length, 1);
     });
   });
 
@@ -339,7 +492,7 @@ describe("event service", () => {
 
   describe("searchEvents", () => {
     it("matches text in the title or venue, ignoring case", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
 
       await seedPublished(service, {
         title: "Lagos Tech Meetup",
@@ -360,7 +513,7 @@ describe("event service", () => {
     });
 
     it("filters by city, ignoring case", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
 
       await seedPublished(service, { title: "Lagos Show" });
       await seedPublished(service, {
@@ -378,7 +531,7 @@ describe("event service", () => {
     });
 
     it("filters by maximum price and sorts cheapest first", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
 
       await seedPublished(
         service,
@@ -403,7 +556,7 @@ describe("event service", () => {
     });
 
     it("sorts by date with same-day events in title order", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
 
       await seedPublished(service, { title: "Bravo Night", date: "2026-12-05" });
       await seedPublished(service, { title: "Alpha Night", date: "2026-12-05" });
@@ -417,7 +570,7 @@ describe("event service", () => {
     });
 
     it("a date-only 'to' includes an event later that day", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
       await seedPublished(service, {
         title: "Late Show",
         date: "2026-12-05T17:00:00",
@@ -429,7 +582,7 @@ describe("event service", () => {
     });
 
     it("defaults to published events sorted by date", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
 
       await seedPublished(service, { title: "Later", date: "2026-12-20" });
       await seedPublished(service, { title: "Earlier", date: "2026-12-01" });
@@ -441,7 +594,7 @@ describe("event service", () => {
     });
 
     it("filters to events with seats left when onlyAvailable is true", async () => {
-      const { repository, service } = makeService();
+      const { repository, service } = await makeService();
 
       const soldOut = await seedPublished(
         service,
@@ -472,14 +625,14 @@ describe("event service", () => {
     });
 
     it("returns an empty list when nothing matches", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
       await seedPublished(service);
 
       assert.deepEqual(await service.searchEvents({ q: "nothing matches" }), []);
     });
 
     it("rejects a bad date", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
 
       await expectDomainError(
         service.searchEvents({ from: "not a date" }),
@@ -492,7 +645,7 @@ describe("event service", () => {
     });
 
     it("rejects a maximum price that is not a whole number", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
 
       await expectDomainError(
         service.searchEvents({ maxPriceCents: 1000.5 }),
@@ -501,7 +654,7 @@ describe("event service", () => {
     });
 
     it("rejects an unknown sort option and an explicit null", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
 
       await expectDomainError(
         service.searchEvents({}, "cheapest"),
@@ -514,7 +667,7 @@ describe("event service", () => {
     });
 
     it("rejects invalid criteria shapes instead of throwing a TypeError", async () => {
-      const { service } = makeService();
+      const { service } = await makeService();
 
       for (const criteria of [null, [], "q", 42]) {
         await expectDomainError(
@@ -522,6 +675,99 @@ describe("event service", () => {
           ErrorCode.VALIDATION,
         );
       }
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Build 7: creation and ownership forwarding
+  // -------------------------------------------------------------------------
+
+  describe("createEvent forwarding", () => {
+    it("forwards input and organizerId to repository.createEvent", async () => {
+      let received;
+      const fakeRepository = {
+        async createEvent(input, organizerId) {
+          received = { input, organizerId };
+          return { id: "event-1", ...input, organizerId };
+        },
+      };
+      const service = createEventService(fakeRepository);
+
+      const result = await service.createEvent(EVENT, "organizer-1");
+
+      assert.deepEqual(received, { input: EVENT, organizerId: "organizer-1" });
+      assert.equal(result.id, "event-1");
+      assert.equal(result.organizerId, "organizer-1");
+    });
+
+    it("forwards null when no organizer ID is given", async () => {
+      let received;
+      const fakeRepository = {
+        async createEvent(input, organizerId) {
+          received = { input, organizerId };
+          return { id: "event-2", ...input, organizerId };
+        },
+      };
+      const service = createEventService(fakeRepository);
+
+      await service.createEvent(EVENT);
+
+      assert.deepEqual(received, { input: EVENT, organizerId: null });
+    });
+  });
+
+  describe("listOwnEvents", () => {
+    it("delegates to repository.listEventsByOwner with the owner ID", async () => {
+      let receivedOwnerId;
+      const ownedEvents = [{ id: "draft-1", published: false }];
+      const fakeRepository = {
+        async listEventsByOwner(ownerId) {
+          receivedOwnerId = ownerId;
+          return ownedEvents;
+        },
+      };
+      const service = createEventService(fakeRepository);
+
+      const result = await service.listOwnEvents("organizer-1");
+
+      assert.equal(receivedOwnerId, "organizer-1");
+      assert.deepEqual(result, ownedEvents);
+    });
+
+    it("returns owned events including unpublished drafts", async () => {
+      const ownedEvents = [
+        { id: "draft-1", published: false },
+        { id: "published-1", published: true },
+      ];
+      const fakeRepository = {
+        async listEventsByOwner() {
+          return ownedEvents;
+        },
+      };
+      const service = createEventService(fakeRepository);
+
+      const result = await service.listOwnEvents("organizer-1");
+
+      assert.equal(result.length, 2);
+      assert.ok(result.some((event) => event.published === false));
+      assert.ok(result.some((event) => event.published === true));
+    });
+  });
+
+  describe("public search", () => {
+    it("always asks repository.listEventSummaries for published events only", async () => {
+      let received;
+      const fakeRepository = {
+        async listEventSummaries(options) {
+          received = options;
+          return [];
+        },
+      };
+      const service = createEventService(fakeRepository);
+
+      await service.searchEvents({ q: "jazz" }, "price");
+
+      assert.deepEqual(received, { publishedOnly: true });
     });
   });
 });

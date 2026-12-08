@@ -19,6 +19,7 @@ import { DomainError } from "../domain/errors.js";
 import { HttpError } from "./routes/requestHelpers.js";
 import { registerEventRoutes } from "./routes/events.js";
 import { registerBookingRoutes } from "./routes/bookings.js";
+import { registerAuthRoutes } from "./routes/auth.js";
 
 /**
  * Purposeful, client-safe error codes for the HTTP layer.
@@ -44,6 +45,8 @@ const DOMAIN_ERROR_STATUS = Object.freeze({
   INVALID_TRANSITION: 409,
   PAYMENT_DECLINED: 402,
   FORBIDDEN: 403,
+  INVALID_CREDENTIALS: 401,
+  EMAIL_TAKEN: 409,
 });
 
 const PUBLIC_DIR = path.join(process.cwd(), "public");
@@ -314,6 +317,7 @@ export function createApp(router, services = {}) {
   // service-dependent route is actually called.
   registerEventRoutes(router, services);
   registerBookingRoutes(router, services);
+  registerAuthRoutes(router, services);
 
   return async (req, res) => {
     const method = req.method || "GET";

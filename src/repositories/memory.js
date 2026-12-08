@@ -75,8 +75,24 @@ export function createMemoryRepository(store = inventory.createStore()) {
      * @returns {Promise<object>} the saved event (unpublished, no tiers)
      * @throws {DomainError} VALIDATION for a blank title/city/venue or a bad date
      */
-    async createEvent(event) {
-      return clone(inventory.createEvent(store, event));
+    async createEvent(event, organizerId = null) {
+      return clone(inventory.createEvent(store, event, organizerId));
+    },
+
+    /**
+     * List every event owned by one organizer, including unpublished drafts.
+     *
+     * @param {string} ownerId
+     * @returns {Promise<object[]>} a new array of cloned events
+     */
+    async listEventsByOwner(ownerId) {
+      const owned = [];
+      for (const event of store.events.values()) {
+        if (event.organizerId === ownerId) {
+          owned.push(clone(event));
+        }
+      }
+      return owned;
     },
 
     /**
@@ -154,6 +170,137 @@ export function createMemoryRepository(store = inventory.createStore()) {
     },
 
     // -----------------------------------------------------------------------
+    // Users
+    // -----------------------------------------------------------------------
+
+    /**
+     * Create a user with the given id, email, password hash and role.
+     *
+     * Email uniqueness is case-insensitive. A null email is allowed for more
+     * than one user, because booking-time users have no email.
+     *
+     * @param {{ id: string, email: string | null, passwordHash: string | null, role: string }} input
+     * @returns {Promise<object>} the created user
+     * @throws {DomainError} VALIDATION for an invalid role, EMAIL_TAKEN for a
+     *   duplicate email
+     */
+    async createUser({ id, name = null, email, passwordHash, role } = {}) {
+      if (typeof id !== "string" || id.trim() === "") {
+        throw new DomainError("user id must be a non-blank string", ErrorCode.VALIDATION);
+      }
+      if (name !== null && typeof name !== "string") {
+        throw new DomainError("user name must be a string or null", ErrorCode.VALIDATION);
+      }
+      if (typeof name === "string" && name.trim() === "") {
+        throw new DomainError("user name must not be blank", ErrorCode.VALIDATION);
+      }
+      if (email !== null && typeof email !== "string") {
+        throw new DomainError("user email must be a string or null", ErrorCode.VALIDATION);
+      }
+      if (passwordHash !== null && typeof passwordHash !== "string") {
+        throw new DomainError("user password hash must be a string or null", ErrorCode.VALIDATION);
+      }
+
+      const allowedRoles = ["attendee", "organizer", "staff"];
+      if (!allowedRoles.includes(role)) {
+        throw new DomainError("invalid user role", ErrorCode.VALIDATION);
+      }
+
+      if (store.users.has(id)) {
+        throw new DomainError("user id already exists", ErrorCode.VALIDATION);
+      }
+
+      if (email !== null) {
+        const normalizedEmail = email.toLowerCase();
+        for (const existing of store.users.values()) {
+          if (
+            existing.email !== null &&
+            typeof existing.email === "string" &&
+            existing.email.toLowerCase() === normalizedEmail
+          ) {
+            throw new DomainError("email is already in use", ErrorCode.EMAIL_TAKEN);
+          }
+        }
+      }
+
+      const user = {
+        id,
+        name,
+        email,
+        passwordHash,
+        role,
+        created: new Date().toISOString(),
+      };
+
+      store.users.set(id, user);
+      return clone(user);
+    },
+
+    /**
+     * Look up a user by email, ignoring case.
+     *
+     * @param {string} email
+     * @returns {Promise<object | null>} null when no such user exists
+     */
+    async getUserByEmail(email) {
+      if (typeof email !== "string") {
+        return null;
+      }
+
+      const normalizedEmail = email.toLowerCase();
+      for (const user of store.users.values()) {
+        if (
+          typeof user.email === "string" &&
+          user.email.toLowerCase() === normalizedEmail
+        ) {
+          return clone(user);
+        }
+      }
+      return null;
+    },
+
+    /**
+     * Look up a user by id.
+     *
+     * @param {string} id
+     * @returns {Promise<object | null>} null when no such user exists
+     */
+    async getUserById(id) {
+      return cloneOrNull(store.users.get(id));
+    },
+
+    /**
+     * Create a minimal attendee user if one does not already exist.
+     *
+     * Existing users are returned unchanged.
+     *
+     * @param {string} id
+     * @returns {Promise<object>} the user (existing or newly created)
+     */
+    async ensureUser(id) {
+      if (typeof id !== "string" || id.trim() === "") {
+        throw new DomainError("user id must be a non-blank string", ErrorCode.VALIDATION);
+      }
+
+      const existing = store.users.get(id);
+      if (existing) {
+        return clone(existing);
+      }
+
+      const user = {
+        id,
+        name: null,
+        email: null,
+        passwordHash: null,
+        role: "attendee",
+        created: new Date().toISOString(),
+      };
+
+      store.users.set(id, user);
+      return clone(user);
+    },
+
+    // -----------------------------------------------------------------------
     // Bookings
     // -----------------------------------------------------------------------
 
@@ -186,6 +333,8 @@ export function createMemoryRepository(store = inventory.createStore()) {
         tierName,
         quantity,
       );
+
+      await this.ensureUser(userId);
 
       booking.userId = userId;
       return clone(booking);

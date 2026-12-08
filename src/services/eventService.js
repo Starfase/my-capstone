@@ -70,10 +70,49 @@ function assertVenue(venue) {
 }
 
 /**
+ * Require the caller to own the event before any change is attempted.
+ *
+ * The event is read from the repository, so ownership is decided by the
+ * persisted organizerId, never by a value supplied by the client. An unknown
+ * event keeps the existing NOT_FOUND behaviour; an event owned by someone else
+ * (or by nobody) is FORBIDDEN.
+ *
+ * @param {{
+ *   getEvent: (eventId: string) => Promise<object | null>,
+ * }} repository
+ * @param {string} eventId
+ * @param {string} organizerId - the authenticated organizer's id
+ * @returns {Promise<object>} the owned event
+ * @throws {DomainError} NOT_FOUND when the event does not exist
+ * @throws {DomainError} FORBIDDEN when the caller does not own it
+ */
+async function requireOwnedEvent(repository, eventId, organizerId) {
+  const event = await repository.getEvent(eventId);
+
+  if (!event) {
+    throw new DomainError("event not found", ErrorCode.NOT_FOUND);
+  }
+
+  if (
+    typeof organizerId !== "string" ||
+    organizerId.trim() === "" ||
+    event.organizerId !== organizerId
+  ) {
+    throw new DomainError(
+      "only the organizer who owns this event can change it",
+      ErrorCode.FORBIDDEN,
+    );
+  }
+
+  return event;
+}
+
+/**
  * Build the event use cases over a repository.
  *
  * @param {{
  *   createEvent: Function,
+ *   getEvent: Function,
  *   addTier: Function,
  *   publishEvent: Function,
  *   unpublishEvent: Function,
@@ -91,48 +130,68 @@ export function createEventService(repository) {
      * @returns {Promise<object>} the saved draft event
      * @throws {DomainError} VALIDATION
      */
-    async createEvent(input) {
+    async createEvent(input, organizerId = null) {
       assertPlainObject(input, "event");
       assertVenue(input.venue);
 
-      return repository.createEvent(input);
+      return repository.createEvent(input, organizerId);
     },
 
     /**
-     * Add a ticket tier to an event.
+     * List every event owned by one organizer, including unpublished drafts.
      *
-     * Price, capacity, duplicate names and unknown events are domain rules.
+     * @param {string} ownerId
+     * @returns {Promise<object[]>} the organizer's events
+     */
+    async listOwnEvents(ownerId) {
+      return repository.listEventsByOwner(ownerId);
+    },
+
+    /**
+     * Add a ticket tier to an event owned by the authenticated organizer.
+     *
+     * Ownership is checked first. Price, capacity, duplicate names and the
+     * event's existence after that are the existing domain rules.
      *
      * @param {string} eventId
      * @param {{ name: string, priceCents: number, capacity: number }} tier
+     * @param {string} organizerId - the authenticated organizer's id
      * @returns {Promise<object>} the new tier
-     * @throws {DomainError} VALIDATION or NOT_FOUND
+     * @throws {DomainError} NOT_FOUND, FORBIDDEN or VALIDATION
      */
-    async addTier(eventId, tier) {
+    async addTier(eventId, tier, organizerId) {
+      await requireOwnedEvent(repository, eventId, organizerId);
+
       assertPlainObject(tier, "tier");
 
       return repository.addTier(eventId, tier);
     },
 
     /**
-     * Publish an event so it can be found publicly.
+     * Publish an event owned by the authenticated organizer.
      *
      * @param {string} eventId
+     * @param {string} organizerId - the authenticated organizer's id
      * @returns {Promise<object>} the published event
-     * @throws {DomainError} NOT_FOUND or INVALID_STATE (no tiers)
+     * @throws {DomainError} NOT_FOUND, FORBIDDEN or INVALID_STATE (no tiers)
      */
-    async publishEvent(eventId) {
+    async publishEvent(eventId, organizerId) {
+      await requireOwnedEvent(repository, eventId, organizerId);
+
       return repository.publishEvent(eventId);
     },
 
     /**
-     * Unpublish an event so it disappears from public search.
+     * Unpublish an event owned by the authenticated organizer.
      *
      * @param {string} eventId
+     * @param {string} organizerId - the authenticated organizer's id
      * @returns {Promise<object>} the unpublished event
-     * @throws {DomainError} NOT_FOUND
+     * @throws {DomainError} NOT_FOUND or FORBIDDEN
      */
-    async unpublishEvent(eventId) {
+    async unpublishEvent(eventId, organizerId) {
+      await requireOwnedEvent(repository, eventId, organizerId);
+
       return repository.unpublishEvent(eventId);
     },
 

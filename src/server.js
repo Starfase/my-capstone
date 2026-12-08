@@ -2,6 +2,7 @@
 // Build 3 Step 4 — thin server bootstrap.
 // Build 4 Step 6 — real dependencies are wired here.
 // Build 5 Step 4 — the repository is SQLite, backed by a file.
+// Build 7 — authentication is wired here, after the secret check below.
 //
 // Keeps server startup separate from the HTTP application so that the app
 // can be imported and tested without binding a port.
@@ -21,12 +22,23 @@ import { createServer } from "node:http";
 import { dirname } from "node:path";
 import { createApp } from "./http/app.js";
 import { Router } from "./http/router.js";
-import { DATABASE_PATH, PORT } from "./config.js";
+import { AUTH_TOKEN_SECRET, DATABASE_PATH, PORT } from "./config.js";
 import { openDatabase } from "./db/connection.js";
 import { createSqliteRepository } from "./repositories/sqlite.js";
 import { createMockPaymentGateway } from "./lib/mockPaymentGateway.js";
 import { createEventService } from "./services/eventService.js";
 import { createBookingService } from "./services/bookingService.js";
+import { createAuthService } from "./services/authService.js";
+
+// Build 7: refuse to start without a signing secret. This check runs before
+// the database folder is created and before the connection is opened, so a
+// missing secret cannot leave a database file, an open connection or a bound
+// port behind. config.js only reads the value; the startup failure lives here.
+if (AUTH_TOKEN_SECRET === "") {
+  console.error("authentication error — the server was not started.");
+  console.error("  reason:   AUTH_TOKEN_SECRET is missing or blank.");
+  process.exit(1);
+}
 
 // The database file lives in a folder that may not exist yet, so the folder is
 // created first. mkdirSync is synchronous and, with { recursive: true }, it
@@ -64,19 +76,21 @@ try {
 // One gateway. It is stateless today, but there is no reason to build a second.
 const paymentGateway = createMockPaymentGateway();
 
-// One service per use-case area. Both receive the SAME repository object, so a
-// booking can see the event and tier an organizer just created. There is no
-// second connection and no second repository anywhere in this file.
+// One service per use-case area. All three receive the SAME repository object,
+// so auth, events and bookings share one source of data. There is no second
+// connection and no second repository anywhere in this file.
 const eventService = createEventService(repository);
 const bookingService = createBookingService(repository, paymentGateway);
+const authService = createAuthService(repository);
 
 // The object createApp hands to the route modules. The keys must match the
-// names those modules ask requireService() for.
-const services = { eventService, bookingService };
+// names those modules ask requireService() for. repository is shared so the
+// auth guards resolve the caller from the same data the services use.
+const services = { repository, eventService, bookingService, authService };
 
 const router = new Router();
 
-// Services are passed at creation time. createApp registers the event and
+// Services are passed at creation time. createApp registers the auth, event and
 // booking routes on this router before returning the request handler, so the
 // routes are in place before the server starts listening.
 const handler = createApp(router, services);

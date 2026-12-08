@@ -19,6 +19,7 @@
 
 import { requireService } from "./requestHelpers.js";
 import { parseEventSearchQuery } from "./queryParams.js";
+import { requireRole, requireUser } from "../guards.js";
 
 /**
  * Register a route whose request must carry a JSON body.
@@ -59,10 +60,11 @@ function addJsonRoute(router, method, pattern, handler) {
  * still register their routes.
  *
  * @param {import("../router.js").Router} router
- * @param {{ eventService?: object }} services
+ * @param {{ eventService?: object, repository?: object }} services
  */
 export function registerEventRoutes(router, services) {
   const getEventService = () => requireService(services, "eventService");
+  const getRepository = () => requireService(services, "repository");
 
   // -------------------------------------------------------------------------
   // POST /api/events — create a draft event. S02.
@@ -72,18 +74,26 @@ export function registerEventRoutes(router, services) {
     "POST",
     "/api/events",
     async (req, params, requestInfo) => {
+      const repository = getRepository();
+      const authUser = await requireUser(req, repository);
+      requireRole(authUser, ["organizer"]);
+
       const eventService = getEventService();
       const body = requestInfo.body ?? {};
 
       // Only the four fields a draft event is made of. title, city, venue and
       // date are validated downstream; id, published and tiers are not
-      // readable from here, so a client cannot set them.
-      const event = await eventService.createEvent({
-        title: body.title,
-        city: body.city,
-        venue: body.venue,
-        date: body.date,
-      });
+      // readable from here, so a client cannot set them. organizerId comes
+      // from the authenticated organizer, never from the request body.
+      const event = await eventService.createEvent(
+        {
+          title: body.title,
+          city: body.city,
+          venue: body.venue,
+          date: body.date,
+        },
+        authUser.id,
+      );
 
       return { statusCode: 201, body: { event } };
     },
@@ -97,17 +107,28 @@ export function registerEventRoutes(router, services) {
     "POST",
     "/api/events/:id/tiers",
     async (req, params, requestInfo) => {
+      const repository = getRepository();
+      const authUser = await requireUser(req, repository);
+      requireRole(authUser, ["organizer"]);
+
       const eventService = getEventService();
       const body = requestInfo.body ?? {};
 
       // The unknown-event check, the price and capacity rules and the
       // duplicate-name rule all belong to the domain, reached through the
       // service. tier.id and tier.sold are created there, never accepted here.
-      const tier = await eventService.addTier(params.id, {
-        name: body.name,
-        priceCents: body.priceCents,
-        capacity: body.capacity,
-      });
+      //
+      // authUser.id is passed so the service can decide ownership: whether
+      // this organizer may change this event is not a route decision.
+      const tier = await eventService.addTier(
+        params.id,
+        {
+          name: body.name,
+          priceCents: body.priceCents,
+          capacity: body.capacity,
+        },
+        authUser.id,
+      );
 
       return { statusCode: 201, body: { tier } };
     },
@@ -117,11 +138,16 @@ export function registerEventRoutes(router, services) {
   // POST /api/events/:id/publish — make it public. S04.
   // -------------------------------------------------------------------------
   router.add("POST", "/api/events/:id/publish", async (req, params) => {
+    const repository = getRepository();
+    const authUser = await requireUser(req, repository);
+    requireRole(authUser, ["organizer"]);
+
     const eventService = getEventService();
 
     // Publishing an event with no tiers is refused by the domain with
     // INVALID_STATE; there is no body, so nothing is parsed for this route.
-    const event = await eventService.publishEvent(params.id);
+    // The service also checks that authUser.id owns the event.
+    const event = await eventService.publishEvent(params.id, authUser.id);
 
     return { statusCode: 200, body: { event } };
   });
@@ -130,9 +156,13 @@ export function registerEventRoutes(router, services) {
   // POST /api/events/:id/unpublish — hide it again. S04.
   // -------------------------------------------------------------------------
   router.add("POST", "/api/events/:id/unpublish", async (req, params) => {
+    const repository = getRepository();
+    const authUser = await requireUser(req, repository);
+    requireRole(authUser, ["organizer"]);
+
     const eventService = getEventService();
 
-    const event = await eventService.unpublishEvent(params.id);
+    const event = await eventService.unpublishEvent(params.id, authUser.id);
 
     return { statusCode: 200, body: { event } };
   });
