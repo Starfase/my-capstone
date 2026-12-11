@@ -5,8 +5,9 @@
 // All data comes from api.js and all nodes are built with ui.js. There is no
 // fetch, no innerHTML and no direct mock-data import here.
 
-import { getEvent, createBooking, pay, formatPrice, getPendingBooking } from "../api.js";
+import { getEvent, createBooking, pay, formatPrice, getPendingBooking, loadPendingBooking } from "../api.js";
 import { el } from "../ui.js";
+import { getUser, clearSession } from "../session.js";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -69,6 +70,33 @@ function seatsRemaining(tier) {
   return tier.capacity - tier.sold;
 }
 
+// ---------------------------------------------------------------------------
+// Sign-in gate
+// ---------------------------------------------------------------------------
+// Reading an event never needs an account, but reserving or paying does. A
+// signed-out visitor is sent to the login page instead of being shown a server
+// error that they cannot act on.
+function redirectToLogin() {
+  window.location.assign("./login.html");
+}
+
+function isSignedIn() {
+  return getUser() !== null;
+}
+
+// A saved token can still be rejected (it may have expired or been revoked).
+// The API reports that as UNAUTHENTICATED: clear the dead session and ask the
+// visitor to sign in again. Returns true when it handled the error, so the
+// caller can stop and leave the other error handling alone.
+function redirectIfUnauthenticated(error) {
+  if (error && error.code === "UNAUTHENTICATED") {
+  clearSession();
+  redirectToLogin();
+  return true;
+  }
+  return false;
+}
+
 function formatTierOption(tier) {
   const remaining = seatsRemaining(tier);
   if (remaining === 0) {
@@ -113,7 +141,7 @@ async function loadEvent() {
 
   // A booking made earlier in this session may still be pending. Restore its
   // checkout screen instead of starting over, and keep the original hold time.
-  const pendingBooking = getPendingBooking(event.id);
+  const pendingBooking = getPendingBooking(event.id) ?? (await loadPendingBooking(event.id));
   if (pendingBooking) {
   booking = pendingBooking;
   bookingReference.textContent = booking.reference;
@@ -287,6 +315,12 @@ async function handleBookingSubmit(submitEvent) {
   return;
   }
 
+  // Reserving seats needs an account: go to the login page before any request.
+  if (!isSignedIn()) {
+  redirectToLogin();
+  return;
+  }
+
   isBooking = true;
   bookingSubmitButton.disabled = true;
   setStatus(bookingStatus, "Reserving tickets…");
@@ -312,6 +346,9 @@ async function handleBookingSubmit(submitEvent) {
   // Refresh the event so the newly reserved seats show up.
   await refreshEventAfterBooking(tier.name);
   } catch (error) {
+  if (redirectIfUnauthenticated(error)) {
+    return;
+  }
   setStatus(bookingStatus, error && error.message ? error.message : "Could not create the booking.");
   } finally {
   isBooking = false;
@@ -438,6 +475,12 @@ async function handlePaymentSubmit(submitEvent) {
   return;
   }
 
+  // Paying needs an account: go to the login page before any request.
+  if (!isSignedIn()) {
+  redirectToLogin();
+  return;
+  }
+
   isPaying = true;
   payButton.disabled = true;
   setStatus(paymentStatus, "Processing payment…");
@@ -456,6 +499,10 @@ async function handlePaymentSubmit(submitEvent) {
   // Paying frees the attendee to book again if seats remain.
   updateSelection();
   } catch (error) {
+  if (redirectIfUnauthenticated(error)) {
+    return;
+  }
+
   const message = error && error.message ? error.message : "Payment failed.";
   setStatus(paymentStatus, message);
 

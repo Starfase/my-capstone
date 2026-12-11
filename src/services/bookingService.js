@@ -74,6 +74,8 @@ function requireUserId(userId) {
  * @param {{
  *   createBooking: Function,
  *   getBooking: Function,
+ *   getEvent: Function,
+ *   listBookingsByUser: Function,
  *   transitionBooking: Function,
  *   cancelBooking: Function,
  * }} repository - injected, never imported here
@@ -107,6 +109,71 @@ export function createBookingService(repository, paymentGateway) {
         tierName,
         quantity,
       });
+    },
+
+    /**
+     * List one user's bookings, with the event title on each row.
+     *
+     * The repository does the scoping: it filters by the supplied user id and
+     * joins each booking to its event, so this method only checks that a caller
+     * is identified and passes the answer through. No filtering happens here,
+     * because a second filter in JavaScript would be a second place to get the
+     * S13 privacy rule wrong.
+     *
+     * The result is oldest first (creation order), so a caller that wants the
+     * newest first can reverse a copy of it.
+     *
+     * @param {string} userId - the authenticated user's id, never a request value
+     * @returns {Promise<object[]>} that user's bookings, each with eventTitle
+     * @throws {DomainError} VALIDATION when the user id is missing or blank
+     */
+    async listBookings(userId) {
+      requireUserId(userId);
+
+      return repository.listBookingsByUser(userId);
+    },
+
+    /**
+     * Read one booking, but only for the person who made it.
+     *
+     * The order is the same one payBooking and cancelBooking use, and it is the
+     * order that matters: existence first, ownership second. An unknown
+     * reference is NOT_FOUND; a reference that exists but belongs to someone
+     * else is FORBIDDEN. Swapping those two would tell a stranger whether a
+     * reference exists, which is exactly what S13 forbids.
+     *
+     * The event is read only after ownership has passed, so a stranger cannot
+     * learn an event title through somebody else's reference. eventTitle is
+     * added to a new object; the stored booking is never changed.
+     *
+     * @param {string} reference
+     * @param {{ userId: string }} options
+     * @returns {Promise<object>} the booking with eventTitle added
+     * @throws {DomainError} VALIDATION, NOT_FOUND or FORBIDDEN
+     */
+    async getBookingForUser(reference, options) {
+      assertPlainObject(options, "booking read options");
+
+      const { userId } = options;
+      requireUserId(userId);
+
+      const booking = await repository.getBooking(reference);
+      if (!booking) {
+        throw new DomainError("booking not found", ErrorCode.NOT_FOUND);
+      }
+
+      if (booking.userId !== userId) {
+        throw new DomainError(
+          "only the person who made the booking can read it",
+          ErrorCode.FORBIDDEN,
+        );
+      }
+
+      const event = await repository.getEvent(booking.eventId);
+      const eventTitle =
+        event && typeof event.title === "string" ? event.title : null;
+
+      return { ...booking, eventTitle };
     },
 
     /**

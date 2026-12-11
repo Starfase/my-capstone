@@ -328,6 +328,8 @@ function buildEventSummary(event) {
     }
   }
 
+  // An event with no uploaded image has no imagePath/imageAlt, or keeps them
+  // as null. Both become null here, so every summary has the same shape.
   return {
     id: event.id,
     title: event.title,
@@ -336,6 +338,8 @@ function buildEventSummary(event) {
     date: event.date,
     cheapestPriceCents,
     seatsLeft,
+    imagePath: event.imagePath === undefined ? null : event.imagePath,
+    imageAlt: event.imageAlt === undefined ? null : event.imageAlt,
   };
 }
 

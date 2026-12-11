@@ -58,7 +58,9 @@ CREATE TABLE IF NOT EXISTS events (
   venue TEXT NOT NULL,
   date TEXT NOT NULL,
   published INTEGER NOT NULL DEFAULT 0 CHECK (published IN (0, 1)),
-  organizer_id TEXT REFERENCES users(id)
+  organizer_id TEXT REFERENCES users(id),
+  image_path TEXT,
+  image_alt TEXT
 );
 
 -- ---------------------------------------------------------------------------

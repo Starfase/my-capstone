@@ -20,6 +20,16 @@ const override = (process.env.DATABASE_PATH ?? "").trim();
 // (process.cwd()), not from this file.
 export const DATABASE_PATH = override ? path.resolve(override) : DEFAULT_DATABASE_PATH;
 
+// Uploaded event images are stored next to the database file, in
+// <data folder>/uploads/events. This is outside public/, so an upload is only
+// reachable through the route that serves it. Nothing here creates the folder;
+// the server creates it at startup.
+export const EVENT_UPLOADS_DIR = path.join(
+  path.dirname(DATABASE_PATH),
+  "uploads",
+  "events",
+);
+
 /**
  * HTTP port for the server.
  * Defaults to 3000 unless the PORT environment variable is set.

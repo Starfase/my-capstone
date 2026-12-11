@@ -8,6 +8,7 @@
 
 import { listEvents, formatPrice } from "../api.js";
 import { el } from "../ui.js";
+import { getUser, clearSession } from "../session.js";
 
 // ---------------------------------------------------------------------------
 // Elements on the page (from public/index.html)
@@ -23,6 +24,7 @@ const onlyAvailable = document.getElementById("only-available");
 const statusArea = document.getElementById("event-status");
 const eventList = document.getElementById("event-list");
 const featuredEvent = document.getElementById("featured-event");
+const logoutButton = document.getElementById("home-logout-button");
 
 // A counter so an old, slow request cannot overwrite a newer result. Every
 // load gets a new number; when it finishes we only apply it if the number is
@@ -281,6 +283,24 @@ form.addEventListener("reset", () => {
     loadEvents({});
   }, 0);
 });
+
+// ---------------------------------------------------------------------------
+// Account: offer "Log out" only to a signed-in visitor.
+//
+// getUser() reads through the session module, which treats a missing, empty,
+// damaged or unknown-role entry as signed out. So a corrupt session leaves the
+// button hidden, and nobody has to check sessionStorage here.
+// ---------------------------------------------------------------------------
+function handleLogout() {
+  clearSession();
+  // Reload the public homepage, which then shows its signed-out state.
+  window.location.assign("./index.html");
+}
+
+if (getUser() !== null) {
+  logoutButton.hidden = false;
+  logoutButton.addEventListener("click", handleLogout);
+}
 
 // ---------------------------------------------------------------------------
 // First load: every published event.

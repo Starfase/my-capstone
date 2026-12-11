@@ -237,7 +237,17 @@ export async function parseBodyAsJson(req) {
 }
 
 /**
+ * Maximum JSON request body size: 4 MiB.
+ */
+const MAX_JSON_BODY_BYTES = 4 * 1024 * 1024;
+
+/**
  * Read a request body as a UTF-8 string.
+ *
+ * The body is limited to 4 MiB. The check uses the actual byte length of
+ * each incoming Buffer, not the length of the decoded string. Content-Length
+ * is checked first when it is available, but the streamed bytes are always
+ * checked too, because that header is supplied by the client.
  *
  * @param {import("node:http").IncomingMessage} req
  * @returns {Promise<string>}
@@ -245,16 +255,163 @@ export async function parseBodyAsJson(req) {
 export async function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
+    let overLimit = false;
+    let draining = false;
+    let cleanedUp = false;
 
-    req.on("data", (chunk) => {
-      chunks.push(chunk);
-    });
+    function cleanup() {
+      if (cleanedUp) {
+        return;
+      }
+      cleanedUp = true;
+      req.removeListener("data", onData);
+      req.removeListener("end", onEnd);
+      req.removeListener("error", onError);
+      req.removeListener("aborted", onAborted);
+      req.removeListener("close", onClose);
+    }
 
-    req.on("end", () => {
+    function settle(callback, value) {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (!draining) {
+        cleanup();
+      }
+      callback(value);
+    }
+
+    function rejectTooLarge() {
+      const error = new Error("request body is too large");
+      error.code = "PAYLOAD_TOO_LARGE";
+      error.statusCode = 413;
+      overLimit = true;
+      draining = true;
+      chunks.length = 0;
+      if (typeof req.resume === "function") {
+        req.resume();
+      }
+      settle(reject, error);
+    }
+
+    function onData(chunk) {
+      if (draining || overLimit) {
+        return;
+      }
+
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buffer.length;
+
+      if (totalBytes > MAX_JSON_BODY_BYTES) {
+        overLimit = true;
+        draining = true;
+        chunks.length = 0;
+        if (typeof req.resume === "function") {
+          req.resume();
+        }
+        rejectTooLarge();
+        return;
+      }
+
+      chunks.push(buffer);
+    }
+
+    function onEnd() {
+      if (draining || overLimit) {
+        cleanup();
+        draining = false;
+        overLimit = false;
+        return;
+      }
+
+      if (settled) {
+        return;
+      }
+
       const buffer = Buffer.concat(chunks);
-      resolve(buffer.toString("utf8"));
-    });
+      settle(resolve, buffer.toString("utf8"));
+    }
 
-    req.on("error", reject);
+    function onError(error) {
+      if (draining || overLimit) {
+        cleanup();
+        draining = false;
+        overLimit = false;
+        return;
+      }
+
+      if (settled) {
+        return;
+      }
+
+      settle(reject, error);
+    }
+
+    function onAborted() {
+      if (draining || overLimit) {
+        cleanup();
+        draining = false;
+        overLimit = false;
+        return;
+      }
+
+      if (settled) {
+        return;
+      }
+
+      // The request can emit "error" after "aborted". Switch to the
+      // draining state first, so settle() keeps the error and close
+      // listeners attached until the stream finishes terminating.
+      draining = true;
+      chunks.length = 0;
+
+      const error = new Error("request aborted");
+      error.code = "REQUEST_ABORTED";
+      settle(reject, error);
+    }
+
+    function onClose() {
+      if (draining || overLimit) {
+        cleanup();
+        draining = false;
+        overLimit = false;
+        return;
+      }
+
+      if (settled) {
+        return;
+      }
+
+      if (req && req.complete) {
+        return;
+      }
+
+      const error = new Error("request closed before completion");
+      error.code = "REQUEST_CLOSED";
+      settle(reject, error);
+    }
+
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+    req.on("aborted", onAborted);
+    req.on("close", onClose);
+
+    // Content-Length is only a hint. It gives an early rejection, but the
+    // streamed check below remains the authority.
+    const contentLengthHeader = req.headers?.["content-length"];
+    if (typeof contentLengthHeader === "string") {
+      const contentLength = Number(contentLengthHeader);
+      if (Number.isFinite(contentLength) && contentLength > MAX_JSON_BODY_BYTES) {
+        overLimit = true;
+        draining = true;
+        chunks.length = 0;
+        rejectTooLarge();
+        return;
+      }
+    }
   });
 }

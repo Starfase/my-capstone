@@ -2,7 +2,7 @@
 //
 // Build 4 Step 6, Checkpoint D — the booking routes.
 //
-// Three routes, each one a thin adapter:
+// Five routes, each one a thin adapter:
 //   read the caller + the request -> call one bookingService method -> pick a
 //   status code.
 //
@@ -71,7 +71,7 @@ function addJsonRoute(router, method, pattern, handler) {
 }
 
 /**
- * Register the three booking routes on a router.
+ * Register the five booking routes on a router.
  *
  * The services object is the one createApp receives from src/server.js. It is
  * looked up lazily inside each handler with requireService, because the
@@ -166,4 +166,47 @@ export function registerBookingRoutes(router, services) {
       return { statusCode: 200, body: { booking } };
     },
   );
+
+  // -------------------------------------------------------------------------
+  // GET /api/bookings — the signed-in attendee's own bookings. S13.
+  // -------------------------------------------------------------------------
+  //
+  // Registered BEFORE GET /api/bookings/:reference, following the event
+  // routes: a fixed path comes before a path parameter, so the parameter can
+  // never capture a word that is meant to be literal.
+  //
+  // There is no user field to read: the list is scoped by authUser.id, which
+  // comes from the verified Bearer token. A query parameter or body field
+  // naming another user is not read at all, so it cannot widen the result.
+  router.add("GET", "/api/bookings", async (req) => {
+    const repository = getRepository();
+    const authUser = await requireUser(req, repository);
+    const bookingService = getBookingService();
+
+    // The service checks the id and the repository filters by it and adds the
+    // event title. Nothing is filtered here, so there is one place where the
+    // privacy rule lives.
+    const bookings = await bookingService.listBookings(authUser.id);
+
+    return { statusCode: 200, body: { bookings } };
+  });
+
+  // -------------------------------------------------------------------------
+  // GET /api/bookings/:reference — one booking, only for its owner. S13.
+  // -------------------------------------------------------------------------
+  //
+  // The service decides NOT_FOUND (no such reference) and FORBIDDEN (somebody
+  // else's reference), in that order, and src/http/app.js already maps both
+  // codes to 404 and 403. This handler must not re-check either one.
+  router.add("GET", "/api/bookings/:reference", async (req, params) => {
+    const repository = getRepository();
+    const authUser = await requireUser(req, repository);
+    const bookingService = getBookingService();
+
+    const booking = await bookingService.getBookingForUser(params.reference, {
+      userId: authUser.id,
+    });
+
+    return { statusCode: 200, body: { booking } };
+  });
 }

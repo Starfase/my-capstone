@@ -76,7 +76,16 @@ export function createMemoryRepository(store = inventory.createStore()) {
      * @throws {DomainError} VALIDATION for a blank title/city/venue or a bad date
      */
     async createEvent(event, organizerId = null) {
-      return clone(inventory.createEvent(store, event, organizerId));
+      const created = inventory.createEvent(store, event, organizerId);
+      // Newly created events have no image yet. Keep the field present and
+      // null, so every event object has the same shape.
+      if (created.imagePath === undefined) {
+        created.imagePath = null;
+      }
+      if (created.imageAlt === undefined) {
+        created.imageAlt = null;
+      }
+      return clone(created);
     },
 
     /**
@@ -89,7 +98,14 @@ export function createMemoryRepository(store = inventory.createStore()) {
       const owned = [];
       for (const event of store.events.values()) {
         if (event.organizerId === ownerId) {
-          owned.push(clone(event));
+          const copy = clone(event);
+          if (copy.imagePath === undefined) {
+            copy.imagePath = null;
+          }
+          if (copy.imageAlt === undefined) {
+            copy.imageAlt = null;
+          }
+          owned.push(copy);
         }
       }
       return owned;
@@ -102,7 +118,49 @@ export function createMemoryRepository(store = inventory.createStore()) {
      * @returns {Promise<object | null>} null when the event does not exist
      */
     async getEvent(eventId) {
-      return cloneOrNull(store.events.get(eventId));
+      const event = store.events.get(eventId);
+      if (event === undefined || event === null) {
+        return null;
+      }
+      const copy = clone(event);
+      if (copy.imagePath === undefined) {
+        copy.imagePath = null;
+      }
+      if (copy.imageAlt === undefined) {
+        copy.imageAlt = null;
+      }
+      return copy;
+    },
+
+    /**
+     * Store an image reference and alt text on an existing event.
+     *
+     * Only event data is stored here. File handling belongs to the upload
+     * route, not to this repository.
+     *
+     * @param {string} eventId
+     * @param {string | null} imagePath
+     * @param {string | null} imageAlt
+     * @returns {Promise<object>} the updated event
+     * @throws {DomainError} NOT_FOUND when the event does not exist
+     */
+    async updateEventImage(eventId, imagePath, imageAlt) {
+      const event = store.events.get(eventId);
+      if (event === undefined || event === null) {
+        throw new DomainError("event not found", ErrorCode.NOT_FOUND);
+      }
+
+      event.imagePath = imagePath === undefined ? null : imagePath;
+      event.imageAlt = imageAlt === undefined ? null : imageAlt;
+
+      const copy = clone(event);
+      if (copy.imagePath === undefined) {
+        copy.imagePath = null;
+      }
+      if (copy.imageAlt === undefined) {
+        copy.imageAlt = null;
+      }
+      return copy;
     },
 
     /**
@@ -144,7 +202,15 @@ export function createMemoryRepository(store = inventory.createStore()) {
      *   it has no ticket tiers
      */
     async publishEvent(eventId) {
-      return clone(inventory.publishEvent(store, eventId));
+      const event = inventory.publishEvent(store, eventId);
+      const copy = clone(event);
+      if (copy.imagePath === undefined) {
+        copy.imagePath = null;
+      }
+      if (copy.imageAlt === undefined) {
+        copy.imageAlt = null;
+      }
+      return copy;
     },
 
     /**
@@ -155,7 +221,15 @@ export function createMemoryRepository(store = inventory.createStore()) {
      * @throws {DomainError} NOT_FOUND without the event
      */
     async unpublishEvent(eventId) {
-      return clone(inventory.unpublishEvent(store, eventId));
+      const event = inventory.unpublishEvent(store, eventId);
+      const copy = clone(event);
+      if (copy.imagePath === undefined) {
+        copy.imagePath = null;
+      }
+      if (copy.imageAlt === undefined) {
+        copy.imageAlt = null;
+      }
+      return copy;
     },
 
     /**
@@ -349,6 +423,42 @@ export function createMemoryRepository(store = inventory.createStore()) {
      */
     async getBooking(reference) {
       return cloneOrNull(store.bookings.get(reference));
+    },
+
+    /**
+     * List one user's bookings, in creation order.
+     *
+     * The store keys bookings by reference, so this walks the Map's values and
+     * keeps the rows whose userId matches exactly. Map values come back in the
+     * order they were inserted, which is the order the bookings were created,
+     * so nothing needs sorting. That order is the same one SQLite produces with
+     * ORDER BY rowid, which keeps the two repositories interchangeable.
+     *
+     * Each row is a deep copy, like every other read in this file. eventTitle is
+     * added to the copy only: the stored booking keeps its existing shape, so
+     * the create, pay and cancel responses do not change. A booking whose event
+     * is somehow missing still comes back, with eventTitle null.
+     *
+     * @param {string} userId
+     * @returns {Promise<object[]>} that user's bookings, each with eventTitle
+     */
+    async listBookingsByUser(userId) {
+      const bookings = [];
+
+      for (const booking of store.bookings.values()) {
+        if (booking.userId !== userId) {
+          continue;
+        }
+
+        const event = store.events.get(booking.eventId);
+
+        bookings.push({
+          ...clone(booking),
+          eventTitle: event ? event.title : null,
+        });
+      }
+
+      return bookings;
     },
 
     /**
