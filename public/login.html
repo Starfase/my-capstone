@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Event Ticketing — Log in or sign up</title>
+    <link rel="stylesheet" href="./css/styles.css" />
+  </head>
+  <body>
+    <header>
+      <p class="brand">Event Ticketing</p>
+      <nav aria-label="Primary">
+        <a href="./index.html">Browse events</a>
+      </nav>
+    </header>
+
+    <main>
+      <p class="back-link">
+        <a href="./index.html">Back to event listing</a>
+      </p>
+
+      <section class="auth-section" aria-labelledby="auth-heading">
+        <h1 id="auth-heading">Account</h1>
+        <p class="auth-intro">
+          Log in to manage your tickets, or create an account to get started.
+        </p>
+
+        <div class="auth-tabs" role="tablist" aria-label="Authentication">
+          <button
+            type="button"
+            id="login-tab"
+            role="tab"
+            aria-selected="true"
+            aria-controls="login-form"
+          >
+            Log in
+          </button>
+          <button
+            type="button"
+            id="signup-tab"
+            role="tab"
+            aria-selected="false"
+            aria-controls="signup-form"
+          >
+            Sign up
+          </button>
+        </div>
+
+        <div id="auth-status" role="status" aria-live="polite"></div>
+        <div id="auth-loading" role="status" aria-live="polite" hidden>
+          Submitting…
+        </div>
+
+        <form id="login-form" role="tabpanel" aria-labelledby="login-tab" novalidate>
+          <div class="field">
+            <label for="login-email">Email</label>
+            <input
+              id="login-email"
+              name="email"
+              type="email"
+              autocomplete="email"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="login-password">Password</label>
+            <input
+              id="login-password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              required
+              minlength="8"
+            />
+          </div>
+
+          <div class="actions">
+            <button type="submit" id="login-submit">Log in</button>
+          </div>
+        </form>
+
+        <form id="signup-form" role="tabpanel" aria-labelledby="signup-tab" novalidate hidden>
+          <div class="field">
+            <label for="signup-name">Name</label>
+            <input
+              id="signup-name"
+              name="name"
+              type="text"
+              autocomplete="name"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="signup-email">Email</label>
+            <input
+              id="signup-email"
+              name="email"
+              type="email"
+              autocomplete="email"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="signup-password">Password</label>
+            <input
+              id="signup-password"
+              name="password"
+              type="password"
+              autocomplete="new-password"
+              required
+              minlength="8"
+            />
+          </div>
+
+          <div class="field">
+            <label for="signup-role">Role</label>
+            <select id="signup-role" name="role" required>
+              <option value="attendee">Attendee</option>
+              <option value="organizer">Organizer</option>
+              <option value="staff">Staff</option>
+            </select>
+          </div>
+
+          <div class="actions">
+            <button type="submit" id="signup-submit">Create account</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <footer>
+      <p>&copy; Event Ticketing</p>
+    </footer>
+
+    <noscript>
+      <p>
+        This page needs JavaScript to log in or sign up. Please enable
+        JavaScript in your browser.
+      </p>
+    </noscript>
+
+    <script type="module" src="./js/pages/login.js"></script>
+  </body>
+</html>

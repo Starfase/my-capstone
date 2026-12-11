@@ -1,14 +1,40 @@
 // test/http.test.js
 // Build 3 Step 4 — HTTP tests for the router and app.
+// Build 7 — uploaded event images are served from a temporary folder.
 
 import assert from "node:assert";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import { createServer, request as httpRequest } from "node:http";
-import { existsSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { Router } from "../src/http/router.js";
-import { createApp } from "../src/http/app.js";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+// ---------------------------------------------------------------------------
+// Temporary uploads folder
+// ---------------------------------------------------------------------------
+//
+// src/config.js places EVENT_UPLOADS_DIR next to DATABASE_PATH, so pointing
+// DATABASE_PATH at a throwaway folder keeps every test image out of the
+// project's real data/uploads/events folder. This must happen BEFORE the
+// project modules are imported, because config.js reads the environment when it
+// is loaded. The three imports below are therefore dynamic, loaded after this
+// block. Nothing ever opens this DATABASE_PATH: these tests use no database.
+const TEMP_ROOT = mkdtempSync(path.join(tmpdir(), "capstone-http-images-"));
+process.env.DATABASE_PATH = path.join(TEMP_ROOT, "test-events.db");
+const { Router } = await import("../src/http/router.js");
+const { createApp } = await import("../src/http/app.js");
+const { EVENT_UPLOADS_DIR } = await import("../src/config.js");
 
 // ---------------------------------------------------------------------------
 // Router tests
@@ -362,6 +388,428 @@ test("path traversal cannot serve a file outside public/", async () => {
         `traversal leaked src/server.js contents for ${attempt}`,
       );
     }
+  } finally {
+    await stopServer(server);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Uploaded image serving tests — GET /uploads/events/<name>
+// ---------------------------------------------------------------------------
+//
+// The route reads from EVENT_UPLOADS_DIR, which points into a temporary folder
+// for this file (see the top of the file). No fixture is written into the
+// project's data/uploads/events folder.
+//
+// Every request below travels through createApp(), so it is the real handler
+// that decides the status, the headers and the bytes.
+// ---------------------------------------------------------------------------
+
+// One run-unique id, made of hex digits only, so every fixture name also passes
+// the route's own filename pattern.
+const FIXTURE_ID = randomBytes(6).toString("hex");
+
+const JPEG_NAME = `serving-jpeg-${FIXTURE_ID}.jpg`;
+const PNG_NAME = `serving-png-${FIXTURE_ID}.png`;
+const WEBP_NAME = `serving-webp-${FIXTURE_ID}.webp`;
+const SVG_NAME = `serving-svg-${FIXTURE_ID}.svg`;
+const TXT_NAME = `serving-txt-${FIXTURE_ID}.txt`;
+const DIR_NAME = `serving-dir-${FIXTURE_ID}.png`;
+const OUTSIDE_NAME = `serving-outside-${FIXTURE_ID}.jpg`;
+
+// The bytes carry a readable marker on purpose: a response that matches them
+// proves the right file was sent, and a leak is easy to spot by text.
+const JPEG_BYTES = Buffer.concat([
+  Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+  Buffer.from("JPEG-FIXTURE", "latin1"),
+  Buffer.alloc(24, 0x11),
+]);
+const PNG_BYTES = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.from("PNG-FIXTURE", "latin1"),
+  Buffer.alloc(24, 0x22),
+]);
+const WEBP_BYTES = Buffer.concat([
+  Buffer.from("RIFF", "latin1"),
+  Buffer.alloc(4, 0),
+  Buffer.from("WEBP", "latin1"),
+  Buffer.from("WEBP-FIXTURE", "latin1"),
+  Buffer.alloc(24, 0x33),
+]);
+
+// A real file OUTSIDE the uploads folder. Its name would pass the route's
+// allowlist if it were inside, so a 404 proves the folder is the boundary and
+// not the name.
+const OUTSIDE_BYTES = Buffer.from("OUTSIDE-UPLOADS-SECRET", "latin1");
+const OUTSIDE_UPLOADS_PATH = path.join(TEMP_ROOT, OUTSIDE_NAME);
+
+const UPLOADS_JPEG_PATH = path.join(EVENT_UPLOADS_DIR, JPEG_NAME);
+
+before(() => {
+  mkdirSync(EVENT_UPLOADS_DIR, { recursive: true });
+
+  writeFileSync(UPLOADS_JPEG_PATH, JPEG_BYTES);
+  writeFileSync(path.join(EVENT_UPLOADS_DIR, PNG_NAME), PNG_BYTES);
+  writeFileSync(path.join(EVENT_UPLOADS_DIR, WEBP_NAME), WEBP_BYTES);
+
+  // Files that exist but have an extension the route refuses.
+  writeFileSync(
+    path.join(EVENT_UPLOADS_DIR, SVG_NAME),
+    Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'></svg>", "utf8"),
+  );
+  writeFileSync(
+    path.join(EVENT_UPLOADS_DIR, TXT_NAME),
+    Buffer.from("plain text fixture", "utf8"),
+  );
+
+  // A folder whose name looks exactly like an image file.
+  mkdirSync(path.join(EVENT_UPLOADS_DIR, DIR_NAME), { recursive: true });
+
+  // The file that must stay unreachable through /uploads/events/.
+  writeFileSync(OUTSIDE_UPLOADS_PATH, OUTSIDE_BYTES);
+});
+
+// The whole temporary folder goes when this file's tests are done. Only that
+// folder is removed; nothing in data/ is touched.
+after(() => {
+  rmSync(TEMP_ROOT, { recursive: true, force: true });
+});
+
+/**
+ * Start the real app on a free port.
+ *
+ * @returns {Promise<import("node:http").Server>}
+ */
+async function startApp() {
+  return startServer(createApp(new Router()));
+}
+
+/**
+ * Send a GET with the path exactly as written and collect the raw bytes.
+ *
+ * fetch() would normalise "../" and reject some malformed paths, so the raw
+ * node:http client is used instead. The body is kept as a Buffer, because an
+ * image is not text.
+ *
+ * @param {import("node:http").Server} server
+ * @param {string} rawPath
+ * @returns {Promise<{ status: number, headers: object, body: Buffer }>}
+ */
+function rawGetBytes(server, rawPath) {
+  const { port } = server.address();
+
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: "127.0.0.1", port, method: "GET", path: rawPath, agent: false },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          });
+        });
+      },
+    );
+
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+/**
+ * Assert the standard JSON 404 shape for one rejected path.
+ *
+ * @param {{ status: number, headers: object, body: Buffer }} response
+ * @param {string} label
+ */
+function assertJson404(response, label) {
+  assert.strictEqual(response.status, 404, `expected 404 for ${label}`);
+  assert.ok(
+    String(response.headers["content-type"]).includes("application/json"),
+    `expected a JSON content-type for ${label}`,
+  );
+
+  const body = JSON.parse(response.body.toString("utf8"));
+  assert.strictEqual(body.error.code, "NOT_FOUND", `expected NOT_FOUND for ${label}`);
+  assert.strictEqual(typeof body.error.message, "string");
+}
+
+/**
+ * Try to create a symbolic link.
+ *
+ * Windows refuses this unless the account may create links. That is an
+ * operating-system restriction, not a failure of the route, so the caller skips
+ * its test only for the codes listed here. Any other error is rethrown.
+ *
+ * @param {string} targetPath
+ * @param {string} linkPath
+ * @returns {string | null} the unsupported-platform error code, or null on success
+ */
+function tryCreateSymlink(targetPath, linkPath) {
+  try {
+    symlinkSync(targetPath, linkPath, "file");
+    return null;
+  } catch (error) {
+    const unsupported = ["EPERM", "EACCES", "UNKNOWN", "ENOSYS", "EINVAL"];
+    if (unsupported.includes(error.code)) {
+      return error.code;
+    }
+    throw error;
+  }
+}
+
+test("GET /uploads/events/<jpg> serves the file as image/jpeg with nosniff", async () => {
+  const server = await startApp();
+  try {
+    const response = await rawGetBytes(server, `/uploads/events/${JPEG_NAME}`);
+
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.headers["content-type"], "image/jpeg");
+    assert.strictEqual(response.headers["x-content-type-options"], "nosniff");
+    assert.deepStrictEqual(response.body, JPEG_BYTES);
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test("GET /uploads/events/<png> serves the file as image/png with nosniff", async () => {
+  const server = await startApp();
+  try {
+    const response = await rawGetBytes(server, `/uploads/events/${PNG_NAME}`);
+
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.headers["content-type"], "image/png");
+    assert.strictEqual(response.headers["x-content-type-options"], "nosniff");
+    assert.deepStrictEqual(response.body, PNG_BYTES);
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test("GET /uploads/events/<webp> serves the file as image/webp with nosniff", async () => {
+  const server = await startApp();
+  try {
+    const response = await rawGetBytes(server, `/uploads/events/${WEBP_NAME}`);
+
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.headers["content-type"], "image/webp");
+    assert.strictEqual(response.headers["x-content-type-options"], "nosniff");
+    assert.deepStrictEqual(response.body, WEBP_BYTES);
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test("a missing uploaded image returns a JSON 404", async () => {
+  const server = await startApp();
+  try {
+    const response = await rawGetBytes(
+      server,
+      `/uploads/events/missing-${FIXTURE_ID}.png`,
+    );
+
+    assertJson404(response, "a missing image");
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test("an existing file with a refused extension (.svg, .txt) returns 404", async () => {
+  const server = await startApp();
+
+  // Preconditions: both files really exist, so the 404 comes from the
+  // extension allowlist and not from a missing file.
+  assert.ok(existsSync(path.join(EVENT_UPLOADS_DIR, SVG_NAME)));
+  assert.ok(existsSync(path.join(EVENT_UPLOADS_DIR, TXT_NAME)));
+
+  try {
+    for (const name of [SVG_NAME, TXT_NAME]) {
+      const response = await rawGetBytes(server, `/uploads/events/${name}`);
+
+      assertJson404(response, name);
+      const text = response.body.toString("utf8");
+      assert.ok(!text.includes("<svg"), `the SVG file was served for ${name}`);
+      assert.ok(!text.includes("plain text fixture"), `the TXT file was served for ${name}`);
+    }
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test("an empty file name and a folder path return 404", async () => {
+  const server = await startApp();
+
+  // Precondition: the folder named like an image really exists.
+  assert.ok(existsSync(path.join(EVENT_UPLOADS_DIR, DIR_NAME)));
+
+  const attempts = [
+    "/uploads/events/", // empty file name
+    "/uploads/events", // the prefix without its trailing slash
+    "/uploads/", // the uploads folder itself
+    `/uploads/events/${DIR_NAME}`, // a folder that looks like a .png file
+  ];
+
+  try {
+    for (const attempt of attempts) {
+      const response = await rawGetBytes(server, attempt);
+      assertJson404(response, attempt);
+    }
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test("literal traversal cannot reach a file outside the uploads folder", async () => {
+  const server = await startApp();
+
+  // Preconditions: the targets are real files outside the uploads folder.
+  assert.ok(existsSync(PROJECT_PACKAGE_PATH));
+  assert.ok(existsSync(PROJECT_SERVER_PATH));
+  assert.ok(existsSync(OUTSIDE_UPLOADS_PATH));
+
+  const attempts = [
+    "/uploads/events/../package.json",
+    "/uploads/events/../../package.json",
+    "/uploads/events/../src/server.js",
+    // The fixture that sits two levels above the uploads folder.
+    `/uploads/events/../../${OUTSIDE_NAME}`,
+  ];
+
+  try {
+    for (const attempt of attempts) {
+      const response = await rawGetBytes(server, attempt);
+      assertJson404(response, attempt);
+
+      const text = response.body.toString("utf8");
+      assert.ok(
+        !text.includes(OUTSIDE_PUBLIC_MARKER),
+        `traversal leaked package.json for ${attempt}`,
+      );
+      assert.ok(
+        !text.includes("createApp"),
+        `traversal leaked src/server.js for ${attempt}`,
+      );
+      assert.ok(
+        !text.includes("OUTSIDE-UPLOADS-SECRET"),
+        `traversal leaked the outside fixture for ${attempt}`,
+      );
+    }
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test("encoded traversal and encoded separators return 404", async () => {
+  const server = await startApp();
+
+  const attempts = [
+    "/uploads/events/%2e%2e/package.json",
+    "/uploads/events/..%2fpackage.json",
+    "/uploads/events/%2e%2e%2fpackage.json",
+    "/uploads/events/..%5cpackage.json",
+    `/uploads/events/..%2f..%2f${OUTSIDE_NAME}`,
+  ];
+
+  try {
+    for (const attempt of attempts) {
+      const response = await rawGetBytes(server, attempt);
+      assertJson404(response, attempt);
+
+      const text = response.body.toString("utf8");
+      assert.ok(!text.includes(OUTSIDE_PUBLIC_MARKER));
+      assert.ok(!text.includes("OUTSIDE-UPLOADS-SECRET"));
+    }
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test("backslashes and malformed encoded names return 404", async () => {
+  const server = await startApp();
+
+  const attempts = [
+    "/uploads/events/..\\package.json",
+    "/uploads/events/a\\b.png",
+    "/uploads/events/%ZZ.jpg",
+    "/uploads/events/%E0%A4%A.jpg",
+    "/uploads/events/%00.jpg",
+    `/uploads/events/${PNG_NAME}%00.png`,
+  ];
+
+  try {
+    for (const attempt of attempts) {
+      const response = await rawGetBytes(server, attempt);
+      assertJson404(response, attempt);
+      assert.ok(!response.body.toString("utf8").includes("PNG-FIXTURE"));
+    }
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test("a real file outside the uploads folder cannot be reached by its name", async () => {
+  const server = await startApp();
+
+  // Preconditions: the file exists outside the uploads folder, and its name
+  // would pass the route's own allowlist if it were inside.
+  assert.ok(existsSync(OUTSIDE_UPLOADS_PATH));
+  assert.ok(
+    /^[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/.test(OUTSIDE_NAME),
+    "the outside fixture name must look like an allowed image name",
+  );
+
+  try {
+    const response = await rawGetBytes(server, `/uploads/events/${OUTSIDE_NAME}`);
+
+    assertJson404(response, OUTSIDE_NAME);
+    assert.ok(!response.body.toString("utf8").includes("OUTSIDE-UPLOADS-SECRET"));
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test("a symbolic link to a file inside the uploads folder is refused", async (t) => {
+  const linkName = `serving-link-inside-${FIXTURE_ID}.jpg`;
+  const linkPath = path.join(EVENT_UPLOADS_DIR, linkName);
+
+  const unsupported = tryCreateSymlink(UPLOADS_JPEG_PATH, linkPath);
+  if (unsupported !== null) {
+    t.skip(`this operating system refused to create a symbolic link (${unsupported})`);
+    return;
+  }
+
+  const server = await startApp();
+  try {
+    const response = await rawGetBytes(server, `/uploads/events/${linkName}`);
+
+    // The name is allowed and the target is readable, so only the "a link is
+    // never served" rule can produce this 404.
+    assertJson404(response, linkName);
+    assert.ok(!response.body.toString("utf8").includes("JPEG-FIXTURE"));
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test("a symbolic link to a file outside the uploads folder is refused", async (t) => {
+  const linkName = `serving-link-outside-${FIXTURE_ID}.jpg`;
+  const linkPath = path.join(EVENT_UPLOADS_DIR, linkName);
+
+  const unsupported = tryCreateSymlink(OUTSIDE_UPLOADS_PATH, linkPath);
+  if (unsupported !== null) {
+    t.skip(`this operating system refused to create a symbolic link (${unsupported})`);
+    return;
+  }
+
+  const server = await startApp();
+  try {
+    const response = await rawGetBytes(server, `/uploads/events/${linkName}`);
+
+    assertJson404(response, linkName);
+    assert.ok(!response.body.toString("utf8").includes("OUTSIDE-UPLOADS-SECRET"));
   } finally {
     await stopServer(server);
   }

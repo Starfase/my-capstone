@@ -111,6 +111,8 @@ function toEvent(row, tierRows) {
     published: row.published === 1,
     tiers: tierRows.map(toTier),
     organizerId: row.organizer_id,
+    imagePath: row.image_path === undefined ? null : row.image_path,
+    imageAlt: row.image_alt === undefined ? null : row.image_alt,
   };
 }
 
@@ -233,12 +235,14 @@ export function createSqliteRepository(db, { beforeBookingWrite } = {}) {
     VALUES (?, ?, ?, ?, ?, 0, ?)
   `);
   const selectEvent = db.prepare(`
-    SELECT id, title, city, venue, date, published, organizer_id
+    SELECT id, title, city, venue, date, published, organizer_id,
+           image_path, image_alt
     FROM events
     WHERE id = ?
   `);
   const selectAllEvents = db.prepare(`
-    SELECT id, title, city, venue, date, published, organizer_id
+    SELECT id, title, city, venue, date, published, organizer_id,
+           image_path, image_alt
     FROM events
     ORDER BY rowid
   `);
@@ -268,6 +272,11 @@ export function createSqliteRepository(db, { beforeBookingWrite } = {}) {
   const setPublished = db.prepare(`
     UPDATE events SET published = ? WHERE id = ?
   `);
+  const updateEventImage = db.prepare(`
+    UPDATE events
+    SET image_path = ?, image_alt = ?
+    WHERE id = ?
+  `);
   const selectBooking = db.prepare(`
     SELECT id, reference, event_id, tier_id, tier_name, user_id,
            quantity, amount_cents, status, created
@@ -276,6 +285,20 @@ export function createSqliteRepository(db, { beforeBookingWrite } = {}) {
   `);
   const selectBookingStatus = db.prepare(`
     SELECT status FROM bookings WHERE reference = ?
+  `);
+  // One statement for a whole user's list. The LEFT JOIN brings the event
+  // title back with each booking, so there is no second query per row. b.rowid
+  // is the insertion order, which is the order the bookings were created and
+  // the same order the memory repository returns. The user id is a bound
+  // parameter, never part of the SQL text, so it cannot change the statement.
+  const selectBookingsByUser = db.prepare(`
+    SELECT b.id, b.reference, b.event_id, b.tier_id, b.tier_name, b.user_id,
+           b.quantity, b.amount_cents, b.status, b.created,
+           e.title AS event_title
+    FROM bookings b
+    LEFT JOIN events e ON e.id = b.event_id
+    WHERE b.user_id = ?
+    ORDER BY b.rowid
   `);
   const selectUserById = db.prepare(`
     SELECT id, name, email, password_hash, role, created
@@ -593,6 +616,30 @@ export function createSqliteRepository(db, { beforeBookingWrite } = {}) {
     },
 
     /**
+     * Store an image reference and alt text on an existing event.
+     *
+     * Only event data is stored here. File handling belongs to the upload
+     * route, not to this repository.
+     *
+     * @param {string} eventId
+     * @param {string | null} imagePath
+     * @param {string | null} imageAlt
+     * @returns {Promise<object>} the updated event
+     * @throws {DomainError} NOT_FOUND when the event does not exist
+     */
+    async updateEventImage(eventId, imagePath, imageAlt) {
+      requireEventRow(eventId);
+
+      updateEventImage.run(
+        imagePath === undefined ? null : imagePath,
+        imageAlt === undefined ? null : imageAlt,
+        eventId,
+      );
+
+      return readEvent(eventId);
+    },
+
+    /**
      * List event summaries (search, filtering and sorting happen in
      * src/domain/eventSearch.js, not here).
      *
@@ -642,6 +689,11 @@ export function createSqliteRepository(db, { beforeBookingWrite } = {}) {
           date: row.date,
           cheapestPriceCents,
           seatsLeft,
+          // A NULL column comes back as null, and a missing column as
+          // undefined. Both become null, so the shape matches memory.js's
+          // buildEventSummary exactly.
+          imagePath: row.image_path === undefined ? null : row.image_path,
+          imageAlt: row.image_alt === undefined ? null : row.image_alt,
         });
       }
 
@@ -889,6 +941,33 @@ export function createSqliteRepository(db, { beforeBookingWrite } = {}) {
     async getBooking(reference) {
       const row = selectBooking.get(reference);
       return row ? toBooking(row) : null;
+    },
+
+    /**
+     * List one user's bookings, in creation order, with the event title.
+     *
+     * One prepared statement does the whole job: it filters by the bound user
+     * id, joins the event so the title arrives with the booking, and orders by
+     * b.rowid, which is the order rows were inserted. That is the same order
+     * the memory repository returns from its Map, so a caller cannot tell the
+     * two implementations apart.
+     *
+     * toBooking is reused unchanged, and eventTitle is added to the new object
+     * only. The stored booking keeps its ten columns, so the create, pay and
+     * cancel responses do not change. A booking whose event row is missing
+     * still comes back, with eventTitle null, because the join is a LEFT JOIN.
+     *
+     * An empty result is an empty array, not null: a user with no bookings is a
+     * normal answer, not a missing record.
+     *
+     * @param {string} userId
+     * @returns {Promise<object[]>} that user's bookings, each with eventTitle
+     */
+    async listBookingsByUser(userId) {
+      return selectBookingsByUser.all(userId).map((row) => ({
+        ...toBooking(row),
+        eventTitle: row.event_title ?? null,
+      }));
     },
 
     /**

@@ -127,3 +127,35 @@ Every time you give an AI tool a significant prompt, add an entry. Three lines e
 - **What I asked:** Create eight original event artworks as PNG backups and WebP production assets, add WebP MIME support to the static server, migrate artwork paths to WebP, and add an HTTP regression test.
 - **What came back:** Eight 1600x900 PNG originals and eight WebP Q85 assets; total artwork reduced from 13,059,712 bytes to 1,284,610 bytes (90.16%); `.webp` served as `image/webp`; HTTP regression test added.
 - **What was wrong (or "nothing"):** WebP initially failed through the application server because `.webp` MIME support was missing; this was corrected and tested. Automated and browser checks then passed.
+
+## Build 7
+
+### Prompt 1: Registration, login and role-based authorization
+- **What I asked:** Build 7 authentication: register and log in users with hashed passwords, give each user an attendee, organizer or staff role, and check every role on the server instead of hiding buttons in the page.
+- **What came back:** `src/lib/password.js`, `src/lib/token.js`, `src/services/authService.js` and `src/http/routes/auth.js`, plus `public/login.html`, `public/js/session.js` and `public/js/pages/login.js`. Tokens are signed with a secret from the environment, and a missing secret fails at startup.
+- **What was wrong (or "nothing"):** A line of leaked tool text was left at the end of the committed `public/css/styles.css`; I removed it. `readUserId()` in `src/http/routes/requestHelpers.js` still reads the old temporary `x-user-id` header, and no route uses it now, so it needs deleting.
+
+### Prompt 2: Organizer event creation, publishing and management
+- **What I asked:** An organizer page where an organizer creates an event, adds ticket tiers, publishes it, unpublishes it, and sees only their own events.
+- **What came back:** `public/organizer.html`, `public/js/pages/organizer.js` and the organizer routes in `src/http/routes/events.js`, with the ownership check in `src/services/eventService.js`.
+- **What was wrong (or "nothing"):** The header comment in `public/js/pages/organizer.js` says the page never reads `sessionStorage`, but it does, so the comment is stale. A draft event must not appear in the public list, and that rule is now covered by a test.
+
+### Prompt 3: Attendee booking, payment, tickets and ownership
+- **What I asked:** An attendee books seats, pays, and sees a ticket list, and one attendee must not be able to read another attendee's booking.
+- **What came back:** `src/services/bookingService.js` booking and payment paths, `public/tickets.html`, `public/js/pages/tickets.js`, and ownership checks that return 403 for another attendee's booking or another organizer's event.
+- **What was wrong (or "nothing"):** A failed payment must not leave a half-made booking, so the paid and pending paths are tested for "nothing changed". The mock gateway only had `charge()`; a refund path is still missing and belongs to Build 8, not here.
+
+### Prompt 4: Event-image upload, validation, storage and serving
+- **What I asked:** Organizers upload a cover image, and the server accepts only JPEG, PNG or WebP, stores it outside `public/`, and serves it back safely.
+- **What came back:** `POST /api/events/:id/image` in `src/http/routes/events.js`, `src/config.js` with `EVENT_UPLOADS_DIR`, the `image_path` and `image_alt` columns in `src/db/schema.sql` and `src/db/connection.js`, and `GET /uploads/events/<name>` in `src/http/app.js` with an extension allowlist, `lstat`, `nosniff` and exact content types.
+- **What was wrong (or "nothing"):** The feature shipped before any test covered it, so I added 18 upload tests, 12 serving tests and 7 migration tests afterwards. `fetch` normalises `../` in a URL, so the traversal tests use a raw `node:http` client instead. The two symbolic-link tests skip on this Windows account because creating a link returns `EPERM`. `docs/build-7.md` does not describe the image endpoint, so the code is ahead of the document.
+
+### Prompt 5: Image preview, display and retry after a reload
+- **What I asked:** Show the chosen image before upload, show the saved image on the public list, the event details page and the organizer dashboard, and keep a retry that survives a page reload without creating the event twice.
+- **What came back:** A preview, a pending-upload record in `sessionStorage`, and image markup on the public and organizer pages. Responsive layouts were checked at 360px, 768px and 1280px, with no horizontal overflow observed.
+- **What was wrong (or "nothing"):** The retry first risked a second event when the upload failed after the event was created, so the pending record stores the event id and the retry only uploads the image. A stale comment in `public/js/api.js` still describes the old no-image-upload behavior and remains a separate documentation cleanup item.
+
+### Prompt 6: Final verification
+- **What I asked:** Run the full suite and check the Build 7 flows in the browser before the commit and pull request.
+- **What came back:** `npm test` ran 441 tests: 439 passed, 0 failed and 2 skipped. The skips are the Windows symbolic-link tests where link creation was not available. `API_REPOSITORY=sqlite node --test test/api.test.js` passed 102 of 102. Browser testing confirmed image upload, persistence, public display and retry without a duplicate event.
+- **What was wrong (or "nothing"):** The two skipped tests mean the symlink rule is unverified on this machine. The passing suite does not show that Build 8 or Build 9 requirements are met; that work has not started.

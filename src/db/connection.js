@@ -81,6 +81,12 @@ function migrateBuild7(db) {
     if (!eventColumns.has("organizer_id")) {
       db.exec("ALTER TABLE events ADD COLUMN organizer_id TEXT REFERENCES users(id)");
     }
+    if (!eventColumns.has("image_path")) {
+      db.exec("ALTER TABLE events ADD COLUMN image_path TEXT");
+    }
+    if (!eventColumns.has("image_alt")) {
+      db.exec("ALTER TABLE events ADD COLUMN image_alt TEXT");
+    }
 
     // Created only after the email column exists, so old databases do not fail
     // before the migration can add it.

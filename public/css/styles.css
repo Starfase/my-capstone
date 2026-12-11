@@ -165,6 +165,33 @@ nav a:hover {
   text-decoration: none;
 }
 
+/* Account and Log out sit on the same row as the links and share one shape. */
+header nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  flex-wrap: wrap;
+}
+
+header nav button {
+  background: transparent;
+  color: var(--color-text);
+  border-color: transparent;
+  box-shadow: none;
+  min-height: 2.5rem;
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  font-weight: 700;
+}
+
+header nav button:hover {
+  background: var(--color-primary-light);
+  color: var(--color-primary-dark);
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+}
+
 .back-link {
   margin-bottom: var(--space-lg);
   font-weight: 600;
@@ -357,6 +384,7 @@ input[type="checkbox"] {
 }
 
 #event-status:empty,
+#auth-status:empty,
 #booking-status:empty,
 #payment-status:empty,
 #selection-summary:empty {
@@ -1033,5 +1061,478 @@ a:focus-visible {
     gap: var(--space-2xs);
   }
 }
-```<|end|><|start|>start<|channel|>analysis <|constrain|>xml<|message|><rfl:parameter name="command">
-node --check public/js/pages/home.js >/dev/null && echo "HOME JS OK"; node --check public/js/pages/event.js >/dev/null && echo "EVENT JS OK"; git diff --check && echo "DIFF_CHECK_OK"; git status --short
+
+/* --------------------------------------------------------------------------- */
+/* 19. Account page: login and signup                                          */
+/* --------------------------------------------------------------------------- */
+.auth-section {
+  max-width: 34rem;
+}
+
+.auth-intro {
+  color: var(--color-muted);
+  max-width: 52ch;
+  margin-bottom: var(--space-lg);
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2xs);
+  padding: var(--space-2xs);
+  margin-bottom: var(--space-lg);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+.auth-tabs button {
+  background: var(--color-surface);
+  color: var(--color-muted);
+  border-color: transparent;
+  box-shadow: none;
+  min-height: 2.5rem;
+  padding: 0 var(--space-sm);
+}
+
+.auth-tabs button:hover {
+  background: var(--color-primary-light);
+  color: var(--color-primary-dark);
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+}
+
+/* login.js keeps aria-selected up to date, so CSS can style the open tab. */
+.auth-tabs button[aria-selected="true"] {
+  background: var(--color-primary-light);
+  color: var(--color-primary-dark);
+  border-color: var(--color-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+/* --------------------------------------------------------------------------- */
+/* 20. My Tickets: booking cards                                               */
+/* --------------------------------------------------------------------------- */
+#booking-list {
+  display: grid;
+  gap: var(--space-lg);
+  margin-top: var(--space-md);
+}
+
+@media (min-width: 760px) {
+  #booking-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.ticket-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-lg);
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.ticket-card:hover {
+  box-shadow: var(--shadow);
+  border-color: var(--color-border-strong);
+}
+
+.ticket-event-title {
+  margin: 0;
+  font-size: 1.2rem;
+  color: var(--color-primary-dark);
+}
+
+.ticket-details {
+  margin: 0;
+  display: grid;
+  gap: 0;
+}
+
+.ticket-detail {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-md);
+  padding: var(--space-xs) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.ticket-detail:last-child {
+  border-bottom: 0;
+}
+
+.ticket-detail dt {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.ticket-detail dd {
+  margin: 0;
+  font-weight: 700;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+/* The first detail is always the booking reference. */
+.ticket-detail:first-child dd {
+  font-family: var(--font-mono);
+}
+
+.ticket-card .view-event-link {
+  margin-top: auto;
+}
+
+#tickets-empty {
+  text-align: center;
+  color: var(--color-muted);
+  padding: var(--space-2xl);
+  background: var(--color-surface);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+/* --------------------------------------------------------------------------- */
+/* 21. Organizer dashboard: event cards                                        */
+/* --------------------------------------------------------------------------- */
+#organizer-event-list {
+  display: grid;
+  gap: var(--space-lg);
+  margin-top: var(--space-md);
+}
+
+@media (min-width: 960px) {
+  #organizer-event-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.organizer-event-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.organizer-event-title {
+  margin: 0;
+  font-size: 1.2rem;
+  color: var(--color-primary-dark);
+}
+
+.organizer-event-card .event-meta,
+.organizer-event-card .event-date {
+  margin: 0;
+}
+
+/* One neutral pill for both states: CSS cannot tell published from draft. */
+.event-status-label {
+  width: fit-content;
+  margin: 0;
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  background: var(--color-primary-light);
+  color: var(--color-primary-dark);
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.organizer-event-card h4 {
+  margin: var(--space-sm) 0 0;
+  font-size: 1rem;
+}
+
+.tier-summary-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2xs);
+}
+
+.tier-summary {
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-xs) var(--space-sm);
+  font-size: 0.9rem;
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+
+.tier-summary strong {
+  color: var(--color-text);
+}
+
+.organizer-event-card .no-tiers {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 0.9rem;
+}
+
+/* Keep the tier form small: it must not look like the page form card. */
+.tier-form {
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: var(--space-md);
+  box-shadow: none;
+  margin-top: var(--space-sm);
+}
+
+.tier-form h4 {
+  margin: 0 0 var(--space-sm);
+  font-size: 1rem;
+}
+
+.tier-form .field {
+  margin-bottom: var(--space-sm);
+}
+
+.organizer-event-card > .actions {
+  margin-top: var(--space-sm);
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--color-border);
+}
+
+#organizer-event-list > .no-events {
+  grid-column: 1 / -1;
+}
+
+/* --------------------------------------------------------------------------- */
+/* 22. Organizer dashboard: cover image                                        */
+/* --------------------------------------------------------------------------- */
+
+/* The card padding is a variable so the uploaded image can meet the card edge
+   exactly. The image uses the same value as a negative margin. */
+.organizer-event-card {
+  --organizer-card-padding: var(--space-lg);
+  padding: var(--organizer-card-padding);
+}
+
+.organizer-event-image {
+  display: block;
+  width: calc(100% + (var(--organizer-card-padding) * 2));
+  max-width: none;
+  aspect-ratio: 16 / 9;
+  height: auto;
+  object-fit: cover;
+  margin: calc(var(--organizer-card-padding) * -1);
+  margin-bottom: var(--space-sm);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--color-surface-raised);
+}
+
+.image-field {
+  gap: var(--space-xs);
+  margin-bottom: var(--space-lg);
+}
+
+.field-hint {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+/* A dashed surface reads as "drop or choose a file", not as a text field. */
+.image-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-md);
+  background: var(--color-surface-raised);
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius);
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.image-picker:hover {
+  background: var(--color-surface);
+  border-color: var(--color-primary);
+}
+
+/* focus-within keeps the surface marked while the file input has keyboard
+   focus, so the whole area shows the focus state. */
+.image-picker:focus-within {
+  background: var(--color-surface);
+  border-style: solid;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(30, 58, 138, 0.16);
+}
+
+.image-picker input[type="file"] {
+  min-height: auto;
+  padding: var(--space-xs) 0;
+  color: var(--color-muted);
+  font-size: 0.9rem;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.image-picker input[type="file"]::file-selector-button {
+  font: inherit;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  background: var(--color-primary-light);
+  border: 1px solid var(--color-primary);
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.9rem;
+  margin-right: var(--space-sm);
+  min-height: 2.5rem;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.image-picker input[type="file"]::file-selector-button:hover {
+  background: var(--color-surface);
+  border-color: var(--color-primary-dark);
+}
+
+/* While a request runs, the input is disabled by organizer.js. */
+.image-picker:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+.image-file-name {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 0.9rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.image-preview {
+  margin: 0;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.image-preview img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 20rem;
+  height: auto;
+  object-fit: cover;
+}
+
+/* Secondary action: quiet until hovered, still clearly a button. */
+.image-remove {
+  min-height: 2.5rem;
+  padding: 0.5rem 1rem;
+  color: var(--color-muted);
+  background: var(--color-surface);
+  border-color: var(--color-border-strong);
+  box-shadow: none;
+  font-weight: 600;
+}
+
+.image-remove:hover {
+  color: var(--color-danger);
+  background: var(--color-surface-raised);
+  border-color: var(--color-danger);
+  box-shadow: none;
+  transform: none;
+}
+
+/* The same element carries progress text and error text, so it uses the same
+   calm look as the page status messages rather than a new colour. */
+.image-progress {
+  margin: var(--space-xs) 0 0;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--color-primary-light);
+  color: var(--color-primary-dark);
+  border: 1px solid #c7d2fe;
+  font-size: 0.9rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.image-field .actions {
+  margin: 0;
+}
+
+/* The retry label is longer than the normal one, so it may wrap on a narrow
+   screen instead of pushing the button out of the form. */
+#create-event-submit {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
+/* A locked (disabled) event field looks deliberate: muted, dashed, readable. */
+#create-event-form input:disabled {
+  color: var(--color-muted);
+  background: var(--color-surface-raised);
+  border-style: dashed;
+  border-color: var(--color-border-strong);
+  cursor: not-allowed;
+  opacity: 1;
+}
+
+/* The card padding drops on a narrow screen, so the image margin must follow. */
+@media (max-width: 480px) {
+  .organizer-event-card {
+    --organizer-card-padding: var(--space-md);
+  }
+}
+
+/* --------------------------------------------------------------------------- */
+/* 23. Narrow screens: 360px and small tablets                                 */
+/* --------------------------------------------------------------------------- */
+@media (max-width: 480px) {
+  .ticket-card,
+  .organizer-event-card {
+    padding: var(--space-md);
+  }
+
+  .ticket-detail {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2xs);
+  }
+
+  .ticket-detail dd {
+    text-align: left;
+  }
+
+  .auth-tabs button {
+    padding: 0 var(--space-xs);
+  }
+
+  header nav {
+    gap: 0;
+  }
+}
+
+@media (max-width: 360px) {
+  nav a,
+  header nav button {
+    padding: 0 var(--space-2xs);
+  }
+
+  .auth-tabs {
+    grid-template-columns: 1fr;
+  }
+}

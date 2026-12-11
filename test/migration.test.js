@@ -147,6 +147,44 @@ describe("migration", () => {
       ]));
     });
 
+    it("has image_path and image_alt on events", () => {
+      const byName = new Map(
+        db
+          .prepare("PRAGMA table_info(events)")
+          .all()
+          .map((row) => [row.name, row]),
+      );
+
+      assert.ok(byName.has("image_path"), "events needs an image_path column");
+      assert.ok(byName.has("image_alt"), "events needs an image_alt column");
+
+      // Both are plain nullable TEXT: an event without a cover image keeps
+      // NULL, and nothing older has to be rewritten.
+      assert.equal(byName.get("image_path").type, "TEXT");
+      assert.equal(byName.get("image_alt").type, "TEXT");
+      assert.equal(byName.get("image_path").notnull, 0);
+      assert.equal(byName.get("image_alt").notnull, 0);
+
+      // The fresh table really accepts image values.
+      db.prepare(
+        "INSERT INTO events (id, title, city, venue, date, image_path, image_alt) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        "fresh-image-event",
+        "Fresh Image Event",
+        "Lagos",
+        "Fresh Hall",
+        "2026-02-01",
+        "/uploads/events/fresh.png",
+        "Fresh cover",
+      );
+
+      const row = db
+        .prepare("SELECT image_path, image_alt FROM events WHERE id = ?")
+        .get("fresh-image-event");
+      assert.equal(row.image_path, "/uploads/events/fresh.png");
+      assert.equal(row.image_alt, "Fresh cover");
+    });
+
     it("has organizer_id on events", () => {
       const columns = db
         .prepare("PRAGMA table_info(events)")
@@ -256,6 +294,236 @@ describe("migration", () => {
       }, /UNIQUE constraint failed: index 'users_email_ci'/);
 
       db.close();
+    });
+
+    describe("event image columns", () => {
+      // The columns the image feature adds. Each test below starts from the
+      // same genuine Build 5 fixture, which has neither column.
+      const IMAGE_COLUMNS = ["image_path", "image_alt"];
+
+      // The columns that already existed. They must come out unchanged.
+      const LEGACY_EVENT_COLUMNS = [
+        "id",
+        "title",
+        "city",
+        "venue",
+        "date",
+        "published",
+      ];
+
+      /**
+       * Read the event table's column names from an open connection.
+       *
+       * @param {import("node:sqlite").DatabaseSync} db
+       * @returns {string[]}
+       */
+      function eventColumns(db) {
+        return db
+          .prepare("PRAGMA table_info(events)")
+          .all()
+          .map((row) => row.name);
+      }
+
+      it("adds image_path and image_alt to an old events table", () => {
+        const dir = createTempDir();
+        const filePath = dbPath(dir);
+        createLegacyDatabase(filePath);
+
+        // Precondition: the fixture is genuinely old, with neither column.
+        const old = new DatabaseSync(filePath);
+        const oldColumns = eventColumns(old);
+        old.close();
+
+        for (const column of IMAGE_COLUMNS) {
+          assert.equal(
+            oldColumns.includes(column),
+            false,
+            `the fixture must not already have ${column}`,
+          );
+        }
+
+        const db = openDatabase(filePath);
+        const columns = db.prepare("PRAGMA table_info(events)").all();
+        const byName = new Map(columns.map((row) => [row.name, row]));
+
+        for (const column of IMAGE_COLUMNS) {
+          assert.ok(byName.has(column), `the migration must add ${column}`);
+          assert.equal(byName.get(column).type, "TEXT");
+          assert.equal(byName.get(column).notnull, 0);
+        }
+
+        db.close();
+      });
+
+      it("keeps the existing event records intact", () => {
+        const dir = createTempDir();
+        const filePath = dbPath(dir);
+        createLegacyDatabase(filePath);
+
+        // Read the row BEFORE the migration, so the comparison is against the
+        // old database and not against another migrated copy.
+        const old = new DatabaseSync(filePath);
+        const beforeRow = old
+          .prepare("SELECT * FROM events WHERE id = ?")
+          .get("legacy-event");
+        old.close();
+
+        assert.ok(beforeRow, "the legacy event must exist before migration");
+
+        const db = openDatabase(filePath);
+        const afterRow = db
+          .prepare("SELECT * FROM events WHERE id = ?")
+          .get("legacy-event");
+
+        for (const column of LEGACY_EVENT_COLUMNS) {
+          assert.equal(
+            afterRow[column],
+            beforeRow[column],
+            `${column} changed during the migration`,
+          );
+        }
+
+        assert.equal(afterRow.id, "legacy-event");
+        assert.equal(afterRow.title, "Legacy Event");
+        assert.equal(afterRow.city, "Lagos");
+        assert.equal(afterRow.venue, "Legacy Venue");
+        assert.equal(afterRow.date, "2026-01-02");
+        assert.equal(afterRow.published, 0);
+
+        db.close();
+      });
+
+      it("gives every existing event NULL image values", () => {
+        const dir = createTempDir();
+        const filePath = dbPath(dir);
+        createLegacyDatabase(filePath);
+
+        const db = openDatabase(filePath);
+
+        const rows = db.prepare("SELECT image_path, image_alt FROM events").all();
+        assert.equal(rows.length, 1, "the legacy database has one event");
+
+        for (const row of rows) {
+          assert.equal(row.image_path, null);
+          assert.equal(row.image_alt, null);
+        }
+
+        const nullCount = db
+          .prepare(
+            "SELECT COUNT(*) AS count FROM events WHERE image_path IS NULL AND image_alt IS NULL",
+          )
+          .get().count;
+        assert.equal(nullCount, 1);
+
+        db.close();
+      });
+
+      it("keeps stored image values when the database is reopened", () => {
+        const dir = createTempDir();
+        const filePath = dbPath(dir);
+        createLegacyDatabase(filePath);
+
+        const first = openDatabase(filePath);
+        first
+          .prepare("UPDATE events SET image_path = ?, image_alt = ? WHERE id = ?")
+          .run(
+            "/uploads/events/legacy-cover.webp",
+            "Legacy cover",
+            "legacy-event",
+          );
+        first.close();
+
+        // Every open runs the migration again, which must not clear the image.
+        const second = openDatabase(filePath);
+        const row = second
+          .prepare("SELECT image_path, image_alt FROM events WHERE id = ?")
+          .get("legacy-event");
+
+        assert.equal(row.image_path, "/uploads/events/legacy-cover.webp");
+        assert.equal(row.image_alt, "Legacy cover");
+
+        second.close();
+      });
+
+      it("runs again without adding the image columns a second time", () => {
+        const dir = createTempDir();
+        const filePath = dbPath(dir);
+        createLegacyDatabase(filePath);
+
+        const first = openDatabase(filePath);
+        const firstColumns = eventColumns(first);
+        first.close();
+
+        // Opening the file again runs the whole migration a second time.
+        const second = openDatabase(filePath);
+        const secondColumns = eventColumns(second);
+
+        assert.deepEqual(secondColumns, firstColumns);
+
+        for (const column of IMAGE_COLUMNS) {
+          assert.equal(
+            secondColumns.filter((name) => name === column).length,
+            1,
+            `${column} must exist exactly once`,
+          );
+        }
+
+        // A second ADD COLUMN really would fail: that is the error the column
+        // check in migrateBuild7 prevents.
+        assert.throws(() => {
+          second.exec("ALTER TABLE events ADD COLUMN image_path TEXT");
+        }, /duplicate column name/);
+
+        second.close();
+      });
+
+      it("keeps foreign-key integrity and the rest of the database working", () => {
+        const dir = createTempDir();
+        const filePath = dbPath(dir);
+        createLegacyDatabase(filePath);
+
+        const db = openDatabase(filePath);
+
+        // Foreign keys are still on, and no row breaks one.
+        assert.equal(db.prepare("PRAGMA foreign_keys").get().foreign_keys, 1);
+        assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+
+        // The legacy booking still joins to its own tier and event.
+        const joined = db
+          .prepare(
+            "SELECT b.reference, t.name AS tier_name, e.title AS event_title " +
+              "FROM bookings b " +
+              "JOIN ticket_tiers t ON t.id = b.tier_id " +
+              "JOIN events e ON e.id = b.event_id " +
+              "WHERE b.id = ?",
+          )
+          .get("legacy-booking");
+
+        assert.equal(joined.reference, "LEGACYREF");
+        assert.equal(joined.tier_name, "General");
+        assert.equal(joined.event_title, "Legacy Event");
+
+        // The new columns did not weaken the keys on the other tables.
+        assert.throws(() => {
+          db.prepare(
+            "INSERT INTO ticket_tiers (id, event_id, name, price_cents, capacity, sold) VALUES (?, ?, ?, ?, ?, ?)",
+          ).run("bad-tier", "missing-event", "Bad", 100, 1, 0);
+        }, /FOREIGN KEY constraint failed/);
+
+        // And an image value on an event with a real organizer works.
+        db.prepare(
+          "INSERT INTO users (id, name, email) VALUES (?, ?, ?)",
+        ).run("image-organizer", "Image Organizer", "image-organizer@example.com");
+
+        db.prepare("UPDATE events SET organizer_id = ? WHERE id = ?").run(
+          "image-organizer",
+          "legacy-event",
+        );
+
+        assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+
+        db.close();
+      });
     });
 
     it("rejects invalid roles and organizer foreign keys after migration", () => {

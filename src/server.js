@@ -22,7 +22,12 @@ import { createServer } from "node:http";
 import { dirname } from "node:path";
 import { createApp } from "./http/app.js";
 import { Router } from "./http/router.js";
-import { AUTH_TOKEN_SECRET, DATABASE_PATH, PORT } from "./config.js";
+import {
+  AUTH_TOKEN_SECRET,
+  DATABASE_PATH,
+  EVENT_UPLOADS_DIR,
+  PORT,
+} from "./config.js";
 import { openDatabase } from "./db/connection.js";
 import { createSqliteRepository } from "./repositories/sqlite.js";
 import { createMockPaymentGateway } from "./lib/mockPaymentGateway.js";
@@ -67,6 +72,24 @@ try {
   // HTTP server is never created and no port is bound.
   console.error("database error — the server was not started.");
   console.error("  database: " + DATABASE_PATH);
+  console.error(
+    "  reason:   " + (error && error.message ? error.message : String(error)),
+  );
+  process.exit(1);
+}
+
+// Uploaded event images live in their own folder, outside public/, and it may
+// not exist yet on a fresh checkout. It is created here, before the server
+// starts listening, with the same recursive mkdirSync used above.
+//
+// A failure is not swallowed: without a writable uploads folder the upload
+// route cannot work, so the server refuses to start instead of quietly
+// accepting uploads it cannot store.
+try {
+  mkdirSync(EVENT_UPLOADS_DIR, { recursive: true });
+} catch (error) {
+  console.error("uploads error — the server was not started.");
+  console.error("  folder:   " + EVENT_UPLOADS_DIR);
   console.error(
     "  reason:   " + (error && error.message ? error.message : String(error)),
   );

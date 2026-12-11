@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Event Ticketing — Organizer Dashboard</title>
+    <link rel="stylesheet" href="./css/styles.css" />
+  </head>
+  <body>
+    <header>
+      <p class="brand">Event Ticketing</p>
+      <nav aria-label="Primary">
+        <a href="./index.html">Browse events</a>
+      </nav>
+    </header>
+
+    <main>
+      <p class="back-link">
+        <a href="./index.html">Back to event listing</a>
+      </p>
+
+      <section aria-labelledby="organizer-heading">
+        <h1 id="organizer-heading">Organizer Dashboard</h1>
+        <p>
+          Create an event, add ticket tiers, then publish it when it is ready.
+        </p>
+
+        <div class="actions">
+          <button type="button" id="logout-button">Log out</button>
+        </div>
+
+        <div id="organizer-status" role="status" aria-live="polite" hidden></div>
+      </section>
+
+      <section aria-labelledby="create-event-heading">
+        <h2 id="create-event-heading">Create an event</h2>
+
+        <form id="create-event-form">
+          <div class="field">
+            <label for="event-title">Title</label>
+            <input id="event-title" name="title" type="text" required />
+          </div>
+
+          <div class="field">
+            <label for="event-city">City</label>
+            <input id="event-city" name="city" type="text" required />
+          </div>
+
+          <div class="field">
+            <label for="event-venue">Venue</label>
+            <input id="event-venue" name="venue" type="text" required />
+          </div>
+
+          <div class="field">
+            <label for="event-date">Date</label>
+            <input id="event-date" name="date" type="date" required />
+          </div>
+
+          <div class="field image-field" id="event-image-field">
+            <label for="event-image-input">Event cover image (optional)</label>
+            <p class="field-hint" id="event-image-help">
+              JPEG, PNG or WebP. Maximum size 2 MB.
+            </p>
+
+            <div class="image-picker" id="event-image-picker">
+              <input
+                id="event-image-input"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                aria-describedby="event-image-help event-image-file-name"
+              />
+            </div>
+
+            <p class="image-file-name" id="event-image-file-name" hidden></p>
+
+            <figure class="image-preview" id="event-image-preview" hidden>
+              <img
+                id="event-image-preview-image"
+                alt="Preview of the selected event cover image."
+              />
+            </figure>
+
+            <div class="actions">
+              <button
+                type="button"
+                class="image-remove"
+                id="event-image-remove"
+                hidden
+              >
+                Remove selected image
+              </button>
+            </div>
+
+            <div
+              class="image-progress"
+              id="event-image-progress"
+              role="status"
+              aria-live="polite"
+              hidden
+            ></div>
+          </div>
+
+          <div class="actions">
+            <button type="submit" id="create-event-submit">
+              Create draft event
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section aria-labelledby="your-events-heading">
+        <h2 id="your-events-heading">Your events</h2>
+
+        <div id="organizer-loading" role="status" aria-live="polite">
+          Loading your events…
+        </div>
+
+        <div id="organizer-event-list"></div>
+      </section>
+    </main>
+
+    <footer>
+      <p>&copy; Event Ticketing</p>
+    </footer>
+
+    <noscript>
+      <p>
+        This page needs JavaScript to load and manage your events. Please enable
+        JavaScript in your browser.
+      </p>
+    </noscript>
+
+    <script type="module" src="./js/pages/organizer.js"></script>
+  </body>
+</html>

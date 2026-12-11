@@ -148,6 +148,28 @@ export function createEventService(repository) {
     },
 
     /**
+     * Read one event for the public event page.
+     *
+     * The event is read through the repository, never from the caller, and its
+     * tiers come with it. An unpublished draft is answered exactly like an id
+     * that does not exist, so this method cannot be used to discover a draft or
+     * to read its tiers before the organizer publishes it.
+     *
+     * @param {string} eventId
+     * @returns {Promise<object>} the published event, including its ticket tiers
+     * @throws {DomainError} NOT_FOUND when the event is missing or unpublished
+     */
+    async getPublicEvent(eventId) {
+      const event = await repository.getEvent(eventId);
+
+      if (!event || !event.published) {
+        throw new DomainError("event not found", ErrorCode.NOT_FOUND);
+      }
+
+      return event;
+    },
+
+    /**
      * Add a ticket tier to an event owned by the authenticated organizer.
      *
      * Ownership is checked first. Price, capacity, duplicate names and the
@@ -193,6 +215,45 @@ export function createEventService(repository) {
       await requireOwnedEvent(repository, eventId, organizerId);
 
       return repository.unpublishEvent(eventId);
+    },
+
+    /**
+     * Confirm that the authenticated organizer may upload an image for this
+     * event.
+     *
+     * This is a read-only check: it reads the event, decides ownership and
+     * changes nothing. The upload route calls it BEFORE it writes a file to
+     * disk, so a caller who does not own the event never causes an upload to
+     * start. File handling and image validation stay in the route.
+     *
+     * @param {string} eventId
+     * @param {string} organizerId - the authenticated organizer's id
+     * @returns {Promise<object>} the owned event
+     * @throws {DomainError} NOT_FOUND when the event does not exist
+     * @throws {DomainError} FORBIDDEN when the caller does not own it
+     */
+    async assertCanUploadEventImage(eventId, organizerId) {
+      return requireOwnedEvent(repository, eventId, organizerId);
+    },
+
+    /**
+     * Store an image reference and alt text on an event owned by the
+     * authenticated organizer.
+     *
+     * Ownership is checked first. File handling and image validation belong
+     * to the upload route, not to this service.
+     *
+     * @param {string} eventId
+     * @param {string} organizerId - the authenticated organizer's id
+     * @param {string | null} imagePath
+     * @param {string | null} imageAlt
+     * @returns {Promise<object>} the updated event
+     * @throws {DomainError} NOT_FOUND or FORBIDDEN
+     */
+    async updateEventImage(eventId, organizerId, imagePath, imageAlt) {
+      await requireOwnedEvent(repository, eventId, organizerId);
+
+      return repository.updateEventImage(eventId, imagePath, imageAlt);
     },
 
     /**

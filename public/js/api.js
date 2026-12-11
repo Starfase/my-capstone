@@ -1,84 +1,314 @@
 // public/js/api.js
 //
-// Build 6 — the single door the pages use to reach data.
+// Build 7, Frontend Step 2 — the one door between the pages and the real API.
 //
-// The pages never touch mockData.js and never call fetch. They call the four
-// functions in this file, and they get a Promise back, exactly as they will
-// when Build 7 points these same functions at the real REST API.
+// Build 6 kept the data in public/js/mockData.js and pretended to be a server.
+// That is gone. Every function below now sends a real HTTP request to the
+// Express-free Node server in src/ and returns the JSON it answers with:
 //
-// What "mock" means here: the data lives in public/js/mockData.js, not on a
-// server, so every rule the server owns has to be written down again in this
-// file:
-//   - which events a public list may show (published only),
-//   - searching, filtering and sorting,
-//   - the booking rules (quantity 1..10, real tier, enough seats),
-//   - what a card token means for a booking.
-// The rules copy src/domain/eventSearch.js, src/domain/inventory.js,
-// src/services/bookingService.js and src/lib/mockPaymentGateway.js so the
-// screen behaves the same way the real API will.
+//   GET  /api/events?q=...          public event search
+//   GET  /api/events/:id            one published event, with its tiers
+//   GET  /api/events/mine           the signed-in organizer's own events
+//   POST /api/events                create a draft event
+//   POST /api/events/:id/tiers      add a ticket tier
+//   POST /api/events/:id/publish    make an event public
+//   POST /api/events/:id/unpublish  hide it again
+//   POST /api/events/:id/image      upload or replace the cover image
+//   POST /api/bookings              hold seats (a pending booking)
+//   GET  /api/bookings              the signed-in attendee's bookings
+//   GET  /api/bookings/:reference   one of the attendee's bookings
+//   POST /api/bookings/:reference/pay      pay with a card token
+//   POST /api/bookings/:reference/cancel   give the seats back
+//   POST /api/auth/signup           create an account, get a token
+//   POST /api/auth/login            log in, get a token
+//   GET  /api/auth/me               the signed-in user
 //
-// This file imports nothing from src/, no Node.js module and no package: a
-// browser can only load files it can download, and src/ is server code.
+// Rules this file follows, every time:
+//   - the caller is identified by the token from session.js, sent as
+//     "Authorization: Bearer <token>". A user id is NEVER put in a request
+//     body, because the server decides identity from the token alone;
+//   - the server owns every business rule. This file does not re-check
+//     quantities, prices or ownership: it sends the request and reports the
+//     server's answer, so the screen and the API can never disagree;
+//   - a failure is thrown as an ApiError with three fields the pages rely on:
+//       error.code    "SOLD_OUT", "FORBIDDEN", ...
+//       error.message a sentence that is safe to show the user
+//       error.status  the HTTP status the server answered with
+//   - there is no mock fallback. If the server is down, the page shows an
+//     error instead of old fake data.
 //
 // Money rule: prices stay whole numbers of kobo (250000 means ₦2,500). Only
 // formatPrice() turns one into text, and every price on every screen must go
 // through it.
 
-import { createMockData } from "./mockData.js";
+import { getToken, getUser } from "./session.js";
 
-// Until Build 7 adds sign-in, the mock build has exactly one attendee.
-const ATTENDEE_USER_ID = "attendee-1";
+// ---------------------------------------------------------------------------
+// Artwork
+//
+// The Build 6 mock events carried imageSrc and imageAlt. The real API does
+// not: an event is only a title, city, venue and date, because the build does
+// not have image upload. home.js and event.js still draw an <img>, so this
+// module fills the two fields in itself:
+//   - the seeded demo events have artwork files whose names match their
+//     titles, so those keep their own picture;
+//   - any other event (one created on the organizer page) gets one shared
+//     placeholder, rather than a broken image.
+// This is presentation only. Nothing here is sent back to the server.
+// ---------------------------------------------------------------------------
 
-// The only two card tokens the mock payment provider accepts. A real card
-// number is never one of these, so it can never be "paid" by accident, and it
-// is never sent, stored or logged.
-const CARD_TOKEN_SUCCESS = "tok_success";
-const CARD_TOKEN_DECLINED = "tok_declined";
+const EVENT_ARTWORK_DIR = "./images/events/";
+const DEFAULT_EVENT_ARTWORK = `${EVENT_ARTWORK_DIR}abuja-jazz-night.webp`;
 
-// HTTP status per error code, copied from docs/api-examples.md. The page can
-// read error.status to show the same kind of message the real API would send.
-const STATUS_BY_CODE = Object.freeze({
-  VALIDATION: 400,
-  BAD_REQUEST: 400,
-  UNAUTHENTICATED: 401,
-  PAYMENT_DECLINED: 402,
-  FORBIDDEN: 403,
-  NOT_FOUND: 404,
-  INVALID_STATE: 409,
-  INVALID_TRANSITION: 409,
-  SOLD_OUT: 409,
-});
+const KNOWN_EVENT_ARTWORK_SLUGS = new Set([
+  "abuja-family-fun-day",
+  "abuja-jazz-night",
+  "abuja-tech-summit",
+  "draft-new-year-party",
+  "enugu-comedy-night",
+  "lagos-afrobeats-concert",
+  "lagos-tech-meetup",
+  "ph-wine-food-fair",
+]);
+
+/**
+ * Turn a title into the file-name part of an artwork path:
+ * "Abuja Jazz Night" becomes "abuja-jazz-night".
+ *
+ * @param {unknown} title
+ * @returns {string}
+ */
+function artworkSlug(title) {
+  return String(title)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * The two image fields the pages expect, built from the event title.
+ *
+ * @param {unknown} title
+ * @returns {{ imageSrc: string, imageAlt: string }}
+ */
+function artworkFor(title) {
+  const slug = artworkSlug(title);
+  const imageSrc = KNOWN_EVENT_ARTWORK_SLUGS.has(slug)
+    ? `${EVENT_ARTWORK_DIR}${slug}.webp`
+    : DEFAULT_EVENT_ARTWORK;
+
+  return {
+    imageSrc,
+    imageAlt: `Artwork for the event "${String(title)}".`,
+  };
+}
+
+/**
+ * The two image fields for one event, uploaded image first.
+ *
+ * When the server has an uploaded image, the event carries imagePath (a path
+ * such as "/uploads/events/<name>.png"). That file wins over the bundled
+ * artwork. Its alt text is used when it has one; a blank alt falls back to the
+ * artwork sentence, because an empty alt would hide the picture from someone
+ * who cannot see it.
+ *
+ * An event with no uploaded image (imagePath null, blank or absent, which is
+ * every event created before image upload existed) gets exactly the bundled
+ * artwork it got before.
+ *
+ * @param {object} event - a summary or a full event from the API
+ * @returns {{ imageSrc: string, imageAlt: string }}
+ */
+function imageFieldsFor(event) {
+  const fallback = artworkFor(event.title);
+
+  const uploaded =
+    typeof event.imagePath === "string" ? event.imagePath.trim() : "";
+
+  if (uploaded === "") {
+    return fallback;
+  }
+
+  const alt =
+    typeof event.imageAlt === "string" && event.imageAlt.trim() !== ""
+      ? event.imageAlt.trim()
+      : fallback.imageAlt;
+
+  return { imageSrc: uploaded, imageAlt: alt };
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
 
 /**
  * Build the Error a rejected Promise carries.
  *
  * Every failure in this file goes through here, so a caller can always trust
- * three fields:
- *   error.code    machine-readable, for example "SOLD_OUT" (safe to compare),
- *   error.message human text, safe to show,
- *   error.status  the HTTP status the real API would answer with.
+ * error.code, error.message and error.status (see the note at the top).
  *
- * @param {string} code
- * @param {string} message
+ * @param {string} code - machine-readable, for example "SOLD_OUT"
+ * @param {string} message - human text, safe to show
+ * @param {number} [status] - the HTTP status, or 0 when no request was made
  * @returns {Error}
  */
-function apiError(code, message) {
+function apiError(code, message, status = 0) {
   const error = new Error(message);
   error.name = "ApiError";
   error.code = code;
-  error.status = STATUS_BY_CODE[code] === undefined ? 400 : STATUS_BY_CODE[code];
+  error.status = status;
   return error;
 }
 
+/**
+ * Turn a failed HTTP response into an ApiError.
+ *
+ * The backend always answers a failure with
+ * {"error": {"code": "...", "message": "..."}} (see src/http/app.js). When a
+ * proxy, a 404 page or a crashed server sends something else instead, the
+ * status is still kept and a readable sentence is built from it, so the page
+ * never has to deal with a missing error body.
+ *
+ * @param {Response} response
+ * @param {unknown} data - the parsed body, or null when it was not JSON
+ * @returns {Error}
+ */
+function errorFromResponse(response, data) {
+  const body = isPlainObject(data) && isPlainObject(data.error) ? data.error : null;
+
+  const code =
+    body !== null && typeof body.code === "string" && body.code !== ""
+      ? body.code
+      : `HTTP_${response.status}`;
+
+  const message =
+    body !== null &&
+    typeof body.message === "string" &&
+    body.message.trim() !== ""
+      ? body.message
+      : `the server answered with HTTP ${response.status}`;
+
+  return apiError(code, message, response.status);
+}
+
 // ---------------------------------------------------------------------------
-// Copies: what leaves this file must not be a live piece of the store.
-//
-// A page that changes a returned event would otherwise change the store and
-// break every later screen. The real API sends copies too, because JSON is
-// copied when it is parsed.
+// Small helpers
 // ---------------------------------------------------------------------------
 
-function copyTier(tier) {
+/**
+ * True for a value created by {} or JSON.parse and not by a class.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isPlainObject(value) {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (Object.getPrototypeOf(value) === Object.prototype ||
+      Object.getPrototypeOf(value) === null)
+  );
+}
+
+/**
+ * True for a whole number, such as 250000 kobo.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isWholeNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value);
+}
+
+/**
+ * Read one named value out of a success body.
+ *
+ * A success body always has exactly one key, for example {booking: {...}}, so
+ * a missing key means the server and this file disagree about the contract.
+ * That is reported as an error rather than passed on as undefined, which would
+ * break a page much further away from the cause.
+ *
+ * @param {unknown} data
+ * @param {string} key
+ * @param {string} label - used in the message
+ * @returns {unknown}
+ */
+function readEnvelope(data, key, label) {
+  if (!isPlainObject(data) || data[key] === undefined || data[key] === null) {
+    throw apiError(
+      "INVALID_RESPONSE",
+      `the server response did not include ${label}`,
+      502,
+    );
+  }
+  return data[key];
+}
+
+/**
+ * Read one named list out of a success body, such as {events: [...]}.
+ *
+ * @param {unknown} data
+ * @param {string} key
+ * @param {string} label
+ * @returns {unknown[]}
+ */
+function readList(data, key, label) {
+  const value = readEnvelope(data, key, label);
+  if (!Array.isArray(value)) {
+    throw apiError("INVALID_RESPONSE", `${label} was not a list`, 502);
+  }
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// Response shapes
+//
+// The pages were written against the Build 6 shapes. The real API sends almost
+// the same fields, so the small differences are fixed here, once, instead of
+// changing home.js or event.js:
+//   - a public event summary needs imageSrc and imageAlt (see Artwork above);
+//   - an event detail needs the same two fields;
+//   - a tier is already {id, name, priceCents, capacity, sold}.
+// ---------------------------------------------------------------------------
+
+/**
+ * Turn a list summary into the shape home.js draws.
+ *
+ * @param {unknown} summary
+ * @returns {object}
+ */
+function toEventSummary(summary) {
+  if (!isPlainObject(summary)) {
+    throw apiError("INVALID_RESPONSE", "an event summary was not an object", 502);
+  }
+
+  return {
+    id: summary.id,
+    title: summary.title,
+    venue: summary.venue,
+    city: summary.city,
+    date: summary.date,
+    // null means "this event has no tiers yet", which home.js already shows
+    // as "No tickets".
+    cheapestPriceCents:
+      summary.cheapestPriceCents === undefined ? null : summary.cheapestPriceCents,
+    seatsLeft: summary.seatsLeft,
+    ...imageFieldsFor(summary),
+  };
+}
+
+/**
+ * Turn a tier into the shape event.js draws.
+ *
+ * @param {unknown} tier
+ * @returns {object}
+ */
+function toTier(tier) {
+  if (!isPlainObject(tier)) {
+    throw apiError("INVALID_RESPONSE", "a ticket tier was not an object", 502);
+  }
+
   return {
     id: tier.id,
     name: tier.name,
@@ -88,7 +318,19 @@ function copyTier(tier) {
   };
 }
 
-function copyEvent(event) {
+/**
+ * Turn a full event into the shape event.js and the organizer page draw.
+ *
+ * @param {unknown} event
+ * @returns {object}
+ */
+function toEvent(event) {
+  if (!isPlainObject(event)) {
+    throw apiError("INVALID_RESPONSE", "an event was not an object", 502);
+  }
+
+  const tiers = Array.isArray(event.tiers) ? event.tiers.map(toTier) : [];
+
   return {
     id: event.id,
     title: event.title,
@@ -96,960 +338,763 @@ function copyEvent(event) {
     venue: event.venue,
     date: event.date,
     published: event.published,
-    imageSrc: event.imageSrc,
-    imageAlt: event.imageAlt,
-    tiers: event.tiers.map(copyTier),
-  };
-}
-
-function copyBooking(booking) {
-  return {
-    id: booking.id,
-    reference: booking.reference,
-    eventId: booking.eventId,
-    tierId: booking.tierId,
-    tierName: booking.tierName,
-    quantity: booking.quantity,
-    amountCents: booking.amountCents,
-    status: booking.status,
-    created: booking.created,
-    userId: booking.userId,
+    organizerId: event.organizerId === undefined ? null : event.organizerId,
+    tiers,
+    ...imageFieldsFor(event),
   };
 }
 
 // ---------------------------------------------------------------------------
-// Dates
-//
-// Event dates in the project are plain "YYYY-MM-DD" strings, or a full
-// timestamp such as "2026-12-05T17:00:00". A YYYY-MM-DD (date-only) filter
-// compares calendar dates, so an event at 17:00 on 2026-12-05 is still "on"
-// 2026-12-05 and is included by a to filter of "2026-12-05". A filter that
-// contains a timestamp instead compares the exact moments. Both filter
-// boundaries are inclusive.
+// The request helper
 // ---------------------------------------------------------------------------
-
-function isRealCalendarDate(year, month, day) {
-  if (year < 1 || month < 1 || month > 12 || day < 1) {
-    return false;
-  }
-
-  let lastDayOfMonth;
-  if (month === 2) {
-    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-    lastDayOfMonth = leap ? 29 : 28;
-  } else if (month === 4 || month === 6 || month === 9 || month === 11) {
-    lastDayOfMonth = 30;
-  } else {
-    lastDayOfMonth = 31;
-  }
-
-  return day <= lastDayOfMonth;
-}
 
 /**
- * Read a date filter ("from" or "to") and describe how it must be compared.
+ * Send one request and return the parsed JSON body.
  *
- * There are two kinds of filter, exactly as in src/domain/eventSearch.js:
+ * This is the only place in the browser that calls fetch. Everything else in
+ * this file is a thin description of one endpoint on top of it.
  *
- *   - date-only (a whole "YYYY-MM-DD"): the calendar day decides, so an event
- *     at 17:00 on 2026-12-05 is still "on" 2026-12-05 and is included by a
- *     `to` of "2026-12-05".
- *   - anything else that Date.parse can read (a full timestamp): the exact
- *     moment decides.
- *
- * A date-only value is checked against the real calendar first, so 2026-02-30
- * is rejected instead of being quietly rolled over into March.
- *
- * @param {unknown} value
- * @param {string} name - "from" or "to", used in the message
- * @returns {{ dateOnly: boolean, calendarDate: string|undefined, time: number|undefined }}
- * @throws {Error} VALIDATION
+ * @param {"GET"|"POST"} method
+ * @param {string} path - an absolute path such as "/api/events"
+ * @param {{ body?: unknown, auth?: boolean, token?: string }} [options]
+ *   body: the object to send as JSON (omitted means "send no body at all").
+ *   auth: false for a public endpoint, so no Authorization header is sent.
+ *   token: an explicit bearer token to use instead of the saved session token.
+ * @returns {Promise<unknown>} the parsed success body
+ * @throws {Error} ApiError for a bad token, a failed request or a failed parse
  */
-function readDateFilter(value, name) {
-  if (typeof value !== "string") {
-    throw apiError("VALIDATION", `${name} must be a valid date string`);
-  }
+async function request(method, path, options = {}) {
+  const { body, auth = true, token: suppliedToken } = options;
 
-  const trimmed = value.trim();
-  const dateOnlyMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const headers = { Accept: "application/json" };
+  let payload;
 
-  if (dateOnlyMatch) {
-    const year = Number(dateOnlyMatch[1]);
-    const month = Number(dateOnlyMatch[2]);
-    const day = Number(dateOnlyMatch[3]);
-
-    if (!isRealCalendarDate(year, month, day)) {
-      throw apiError("VALIDATION", `${name} is not a valid date`);
-    }
-
-    return { dateOnly: true, calendarDate: trimmed, time: undefined };
-  }
-
-  const parsed = Date.parse(trimmed);
-  if (Number.isNaN(parsed)) {
-    throw apiError("VALIDATION", `${name} is not a valid date`);
-  }
-
-  return { dateOnly: false, calendarDate: undefined, time: parsed };
-}
-
-/**
- * Take the calendar day out of an event date, so it can be compared as text.
- *
- * An event date may be "2026-12-05" or a full stamp like
- * "2026-12-05T17:00:00". Both answer "2026-12-05". A value with no readable
- * day answers null, which a date-only filter treats as "does not match".
- *
- * Text comparison works because year, then month, then day come first.
- *
- * @param {string} value
- * @returns {string|null}
- */
-function calendarDatePart(value) {
-  const match = String(value).match(
-    /^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}:\d{2})?/,
-  );
-
-  if (!match) {
-    return null;
-  }
-
-  return `${match[1]}-${match[2]}-${match[3]}`;
-}
-
-// ---------------------------------------------------------------------------
-// Sorting, written by hand
-//
-// The project does not use Array.prototype.sort, so this is a merge sort: split
-// the list in half until every piece has one item, then merge the pieces back
-// in order. It never changes the list it is given (everything is copied), and
-// it is stable, which is why the title tie-breaker is only a last resort.
-// ---------------------------------------------------------------------------
-
-function mergeSort(items, compare) {
-  if (items.length < 2) {
-    return items.slice();
-  }
-
-  const middle = Math.floor(items.length / 2);
-  const left = mergeSort(items.slice(0, middle), compare);
-  const right = mergeSort(items.slice(middle), compare);
-
-  const merged = [];
-  let i = 0;
-  let j = 0;
-
-  while (i < left.length && j < right.length) {
-    // "< 0" means right[j] belongs before left[i]. On a tie the left item
-    // stays first, which is what "stable" means.
-    if (compare(right[j], left[i]) < 0) {
-      merged.push(right[j]);
-      j += 1;
-    } else {
-      merged.push(left[i]);
-      i += 1;
-    }
-  }
-
-  while (i < left.length) {
-    merged.push(left[i]);
-    i += 1;
-  }
-  while (j < right.length) {
-    merged.push(right[j]);
-    j += 1;
-  }
-
-  return merged;
-}
-
-// Same title, same id: the two summaries are interchangeable, so neither moves.
-function tieBreak(a, b) {
-  if (a.title !== b.title) {
-    return a.title < b.title ? -1 : 1;
-  }
-  if (a.id !== b.id) {
-    return a.id < b.id ? -1 : 1;
-  }
-  return 0;
-}
-
-function compareByDate(a, b) {
-  const difference = Date.parse(a.date) - Date.parse(b.date);
-  if (difference !== 0) {
-    return difference;
-  }
-  return tieBreak(a, b);
-}
-
-function compareByPrice(a, b) {
-  // An event with no tiers has cheapestPriceCents === null. It has no price to
-  // compare, so it goes last rather than pretending to cost zero.
-  if (a.cheapestPriceCents === null && b.cheapestPriceCents === null) {
-    return tieBreak(a, b);
-  }
-  if (a.cheapestPriceCents === null) {
-    return 1;
-  }
-  if (b.cheapestPriceCents === null) {
-    return -1;
-  }
-  if (a.cheapestPriceCents !== b.cheapestPriceCents) {
-    return a.cheapestPriceCents - b.cheapestPriceCents;
-  }
-  return tieBreak(a, b);
-}
-
-function compareByAvailability(a, b) {
-  // Most seats left first, so b - a (reversed) is on purpose.
-  const difference = b.seatsLeft - a.seatsLeft;
-  if (difference !== 0) {
-    return difference;
-  }
-  return tieBreak(a, b);
-}
-
-// ---------------------------------------------------------------------------
-// Validation helpers
-// ---------------------------------------------------------------------------
-
-function isPlainObject(value) {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    (Object.getPrototypeOf(value) === Object.prototype ||
-      Object.getPrototypeOf(value) === null)
-  );
-}
-
-function isWholeNumber(value) {
-  return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value);
-}
-
-// ---------------------------------------------------------------------------
-// The API itself
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Browser persistence for the shared default store only.
-//
-// createMockApi() itself stays pure and in-memory, so tests that pass their
-// own store get an isolated API. Only the one default store created below is
-// saved to sessionStorage, and only when a booking or payment succeeds.
-// ---------------------------------------------------------------------------
-
-const STORAGE_KEY = "event-ticketing-build6-v1";
-
-/**
- * Safely reach sessionStorage. It may be missing (Node, privacy mode, or a
- * locked-down browser) and even reading it can throw, so this never throws.
- *
- * @returns {Storage|null}
- */
-function getSessionStorage() {
-  try {
-    if (typeof window !== "undefined" && window.sessionStorage) {
-      return window.sessionStorage;
-    }
-    if (typeof globalThis !== "undefined" && globalThis.sessionStorage) {
-      return globalThis.sessionStorage;
-    }
-  } catch (error) {
-    return null;
-  }
-  return null;
-}
-
-/**
- * Check that a parsed value looks like a saved default store.
- *
- * This validates the real shape of the data, not just the top-level arrays,
- * so a damaged or hand-edited storage entry is rejected and replaced with
- * fresh mock data instead of crashing later.
- *
- * @param {unknown} value
- * @returns {boolean}
- */
-function isValidStoredState(value) {
-  if (!isPlainObject(value)) {
-    return false;
-  }
-  if (!Array.isArray(value.events)) {
-    return false;
-  }
-  if (!Array.isArray(value.bookings)) {
-    return false;
-  }
-  if (
-    typeof value.nextBookingNumber !== "number" ||
-    !Number.isSafeInteger(value.nextBookingNumber) ||
-    value.nextBookingNumber <= 0
-  ) {
-    return false;
-  }
-
-  const eventIds = new Set();
-
-  for (const event of value.events) {
-    if (!isPlainObject(event)) {
-      return false;
-    }
-    if (typeof event.id !== "string" || event.id.length === 0) {
-      return false;
-    }
-    if (typeof event.title !== "string") {
-      return false;
-    }
-    if (typeof event.city !== "string") {
-      return false;
-    }
-    if (typeof event.venue !== "string") {
-      return false;
-    }
-    if (typeof event.date !== "string") {
-      return false;
-    }
-    if (typeof event.published !== "boolean") {
-      return false;
-    }
-    if (typeof event.imageSrc !== "string" || event.imageSrc.length === 0) {
-      return false;
-    }
-    if (typeof event.imageAlt !== "string" || event.imageAlt.length === 0) {
-      return false;
-    }
-    const imageSlug = event.id.startsWith("evt_") ? event.id.slice(4) : event.id;
-    // The artwork may be stored as the original PNG or as the migrated WebP.
-    // Both are local, slug-matched paths; anything else is rejected.
-    if (
-      !new RegExp("^\\./images/events/[a-z0-9-]+\\.(png|webp)$").test(
-        event.imageSrc,
-      )
-    ) {
-      return false;
-    }
-    const pngPath = `./images/events/${imageSlug}.png`;
-    const webpPath = `./images/events/${imageSlug}.webp`;
-    if (event.imageSrc !== pngPath && event.imageSrc !== webpPath) {
-      return false;
-    }
-    if (!Array.isArray(event.tiers)) {
-      return false;
-    }
-
-    const tierIds = new Set();
-    for (const tier of event.tiers) {
-      if (!isPlainObject(tier)) {
-        return false;
-      }
-      if (typeof tier.id !== "string" || tier.id.length === 0) {
-        return false;
-      }
-      if (typeof tier.name !== "string") {
-        return false;
-      }
-      if (!Number.isSafeInteger(tier.priceCents) || tier.priceCents < 0) {
-        return false;
-      }
-      if (!Number.isSafeInteger(tier.capacity) || tier.capacity < 0) {
-        return false;
-      }
-      if (!Number.isSafeInteger(tier.sold) || tier.sold < 0) {
-        return false;
-      }
-      if (tier.sold > tier.capacity) {
-        return false;
-      }
-      if (tierIds.has(tier.id)) {
-        return false;
-      }
-      tierIds.add(tier.id);
-    }
-
-    if (eventIds.has(event.id)) {
-      return false;
-    }
-    eventIds.add(event.id);
-  }
-
-  // Every saved booking entry must be [reference, booking object], and the
-  // key must be the booking's own reference.
-  for (const entry of value.bookings) {
-    if (!Array.isArray(entry) || entry.length !== 2) {
-      return false;
-    }
-    if (typeof entry[0] !== "string" || entry[0].length === 0) {
-      return false;
-    }
-    if (!isPlainObject(entry[1])) {
-      return false;
-    }
-
-    const booking = entry[1];
-    if (typeof booking.id !== "string" || booking.id.length === 0) {
-      return false;
-    }
-    if (typeof booking.reference !== "string" || booking.reference.length === 0) {
-      return false;
-    }
-    if (entry[0] !== booking.reference) {
-      return false;
-    }
-    if (typeof booking.eventId !== "string" || booking.eventId.length === 0) {
-      return false;
-    }
-    if (typeof booking.tierId !== "string" || booking.tierId.length === 0) {
-      return false;
-    }
-    if (typeof booking.tierName !== "string") {
-      return false;
-    }
-    if (!Number.isSafeInteger(booking.quantity) || booking.quantity < 1 || booking.quantity > 10) {
-      return false;
-    }
-    if (!Number.isSafeInteger(booking.amountCents) || booking.amountCents < 0) {
-      return false;
-    }
-    if (booking.status !== "pending" && booking.status !== "paid" && booking.status !== "cancelled") {
-      return false;
-    }
-    if (typeof booking.created !== "string") {
-      return false;
-    }
-    if (typeof booking.userId !== "string") {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-/**
- * Read the saved default store, or build fresh mock data if nothing valid is
- * stored. Malformed JSON and unavailable storage are treated as "no saved
- * state" rather than crashing the page.
- *
- * @returns {ReturnType<typeof createMockData>}
- */
-function loadDefaultStore() {
-  const storage = getSessionStorage();
-  if (storage !== null) {
+  if (body !== undefined) {
     try {
-      const raw = storage.getItem(STORAGE_KEY);
-      if (raw !== null) {
-        const parsed = JSON.parse(raw);
-        if (isValidStoredState(parsed)) {
-          // Older saved state may still point at PNG artwork. Migrate those
-          // paths to WebP on restore without changing any event, tier, booking
-          // or counter data.
-          const events = parsed.events.map((event) => {
-            if (
-              isPlainObject(event) &&
-              typeof event.imageSrc === "string" &&
-              event.imageSrc.endsWith(".png")
-            ) {
-              return {
-                ...event,
-                imageSrc: `${event.imageSrc.slice(0, -".png".length)}.webp`,
-              };
-            }
-            return event;
-          });
-
-          return {
-            events,
-            bookings: new Map(parsed.bookings),
-            nextBookingNumber: parsed.nextBookingNumber,
-          };
-        }
-      }
+      payload = JSON.stringify(body);
     } catch (error) {
-      // Malformed JSON or a storage error: fall through to fresh data.
+      // A cyclic object or a BigInt cannot become JSON. That is a mistake in
+      // the calling page, so it is reported before any request is made.
+      throw apiError(
+        "VALIDATION",
+        "the request body could not be turned into JSON",
+        400,
+      );
     }
+    headers["Content-Type"] = "application/json";
   }
 
-  return createMockData();
+  if (auth) {
+    // An explicitly supplied token takes precedence over the saved session,
+    // so a caller can authenticate a request before saving a session.
+    const hasSuppliedToken = suppliedToken !== undefined;
+    const token = hasSuppliedToken ? suppliedToken : getToken();
+
+    if (
+      typeof token !== "string" ||
+      token.trim() === "" ||
+      /\s/.test(token)
+    ) {
+      // No point asking the server: without a token the answer would be 401.
+      throw apiError("UNAUTHENTICATED", "please log in to continue", 401);
+    }
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  let response;
+  try {
+    response = await fetch(path, { method, headers, body: payload });
+  } catch (cause) {
+    // fetch only rejects when the request never reached the server (offline,
+    // wrong address). An HTTP error status resolves normally, below.
+    throw apiError(
+      "NETWORK",
+      "could not reach the server. Check your connection and try again.",
+      0,
+    );
+  }
+
+  const data = await readJsonBody(response);
+
+  if (!response.ok) {
+    throw errorFromResponse(response, data);
+  }
+
+  return data;
 }
 
 /**
- * Save the default store after a successful change. Failures are ignored so a
- * full or blocked storage never breaks a booking.
+ * Read a response body as JSON without ever throwing.
  *
- * @param {ReturnType<typeof createMockData>} store
+ * A successful delete or a proxy error page may have no JSON at all. In that
+ * case null is returned and the caller decides what it means, so a non-JSON
+ * answer can never crash a page with "Unexpected token <".
+ *
+ * @param {Response} response
+ * @returns {Promise<unknown>} the parsed value, or null
  */
-function saveDefaultStore(store) {
-  const storage = getSessionStorage();
-  if (storage === null) {
-    return;
+async function readJsonBody(response) {
+  let text;
+  try {
+    text = await response.text();
+  } catch (error) {
+    return null;
+  }
+
+  if (text === "") {
+    return null;
   }
 
   try {
-    storage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        events: store.events,
-        bookings: Array.from(store.bookings.entries()),
-        nextBookingNumber: store.nextBookingNumber,
-      }),
-    );
+    return JSON.parse(text);
   } catch (error) {
-    // Ignore quota and serialization errors.
+    return null;
   }
 }
 
+// ---------------------------------------------------------------------------
+// Authentication
+// ---------------------------------------------------------------------------
+
 /**
- * Build one mock API over one mock store.
+ * Create an account and get a token.
  *
- * Call it with no argument in the browser (the default store is created for
- * you) or with your own store in a check, so each test starts from clean data.
+ * POST /api/auth/signup accepts name, email, password and an optional role.
+ * The password is sent as-is over the connection and is never stored in this
+ * file or in the browser: only the token that comes back is kept, by
+ * session.js.
  *
- * @param {ReturnType<typeof createMockData>} [data]
- * @returns {{
- *   listEvents: (criteria?: object) => Promise<{ events: object[] }>,
- *   getEvent: (eventId: string) => Promise<{ event: object }>,
- *   createBooking: (input: object) => Promise<{ booking: object }>,
- *   pay: (reference: string, input?: object) => Promise<{ booking: object }>
- * }}
+ * @param {{ name: string, email: string, password: string, role?: string }} input
+ * @returns {Promise<{ token: string }>}
  */
-export function createMockApi(data = createMockData()) {
-  const store = data;
-
-  /**
-   * Find one event by id, published or not. Used inside this file only: the
-   * public getEvent() must hide unpublished events.
-   *
-   * @param {string} eventId
-   * @returns {object|undefined}
-   */
-  function findEvent(eventId) {
-    for (const event of store.events) {
-      if (event.id === eventId) {
-        return event;
-      }
-    }
-    return undefined;
+export function signup(input) {
+  if (!isPlainObject(input)) {
+    throw apiError("VALIDATION", "signup details must be an object", 400);
   }
 
-  /**
-   * Turn one event into the short shape a list shows: just enough for a card,
-   * plus the two numbers every filter needs.
-   *
-   * cheapestPriceCents is the lowest tier price, or null when there are no
-   * tiers. seatsLeft is the free seats added up across every tier.
-   *
-   * @param {object} event
-   * @returns {object}
-   */
-  function buildSummary(event) {
-    let cheapestPriceCents = null;
-    let seatsLeft = 0;
-
-    for (const tier of event.tiers) {
-      const tierSeatsLeft = tier.capacity - tier.sold;
-      seatsLeft += tierSeatsLeft;
-
-      if (cheapestPriceCents === null || tier.priceCents < cheapestPriceCents) {
-        cheapestPriceCents = tier.priceCents;
-      }
-    }
-
-    return {
-      id: event.id,
-      title: event.title,
-      venue: event.venue,
-      city: event.city,
-      date: event.date,
-      imageSrc: event.imageSrc,
-      imageAlt: event.imageAlt,
-      cheapestPriceCents,
-      seatsLeft,
-    };
-  }
-
-  return {
-    /**
-     * Search, filter and sort the published events.
-     *
-     * All criteria are optional:
-     *   q              text in the title or venue, case-insensitive
-     *   city           exact city, case-insensitive
-     *   from           event date on or after this date (inclusive)
-     *   to             event date on or before this date (inclusive)
-     *   maxPriceCents  cheapest tier price at most this much
-     *   onlyAvailable  true keeps events with seats left
-     *   sortBy         "date" (the default), "price" or "availability"
-     *
-     * An empty result is `{ events: [] }`, not an error.
-     *
-     * @param {object} [criteria]
-     * @returns {Promise<{ events: object[] }>}
-     */
-    async listEvents(criteria = {}) {
-      if (!isPlainObject(criteria)) {
-        throw apiError("VALIDATION", "search criteria must be an object");
-      }
-
-      const { q, city, from, to, maxPriceCents, onlyAvailable } = criteria;
-      const sortBy = criteria.sortBy === undefined ? "date" : criteria.sortBy;
-
-      if (q !== undefined && typeof q !== "string") {
-        throw apiError("VALIDATION", "q must be text");
-      }
-      if (city !== undefined && typeof city !== "string") {
-        throw apiError("VALIDATION", "city must be text");
-      }
-
-      const fromFilter = from === undefined ? undefined : readDateFilter(from, "from");
-      const toFilter = to === undefined ? undefined : readDateFilter(to, "to");
-
-      if (maxPriceCents !== undefined) {
-        if (!isWholeNumber(maxPriceCents) || maxPriceCents < 0) {
-          throw apiError("VALIDATION", "maxPriceCents must be a whole number");
-        }
-      }
-
-      if (onlyAvailable !== undefined && typeof onlyAvailable !== "boolean") {
-        throw apiError("VALIDATION", "onlyAvailable must be true or false");
-      }
-
-      if (sortBy !== "date" && sortBy !== "price" && sortBy !== "availability") {
-        throw apiError("VALIDATION", `unknown sortBy: ${sortBy}`);
-      }
-
-      // Filter. Every summary is freshly built, and the store is only read.
-      const matches = [];
-      for (const event of store.events) {
-        if (!event.published) {
-          continue;
-        }
-
-        const summary = buildSummary(event);
-
-        if (q !== undefined) {
-          const haystack = `${summary.title} ${summary.venue}`.toLowerCase();
-          if (!haystack.includes(q.toLowerCase())) {
-            continue;
-          }
-        }
-
-        if (city !== undefined && summary.city.toLowerCase() !== city.toLowerCase()) {
-          continue;
-        }
-
-        // A date-only filter compares the calendar day, so it is inclusive of
-        // that whole day. A timestamp filter compares the exact moment.
-        if (fromFilter !== undefined) {
-          if (fromFilter.dateOnly) {
-            const eventDay = calendarDatePart(summary.date);
-            if (eventDay === null || eventDay < fromFilter.calendarDate) {
-              continue;
-            }
-          } else {
-            const eventTime = Date.parse(summary.date);
-            if (Number.isNaN(eventTime) || eventTime < fromFilter.time) {
-              continue;
-            }
-          }
-        }
-
-        if (toFilter !== undefined) {
-          if (toFilter.dateOnly) {
-            const eventDay = calendarDatePart(summary.date);
-            if (eventDay === null || eventDay > toFilter.calendarDate) {
-              continue;
-            }
-          } else {
-            const eventTime = Date.parse(summary.date);
-            if (Number.isNaN(eventTime) || eventTime > toFilter.time) {
-              continue;
-            }
-          }
-        }
-
-        if (maxPriceCents !== undefined) {
-          // null means "no tiers at all", which cannot have a price, so it is
-          // left out whenever a maximum price is asked for.
-          if (
-            summary.cheapestPriceCents === null ||
-            summary.cheapestPriceCents > maxPriceCents
-          ) {
-            continue;
-          }
-        }
-
-        if (onlyAvailable === true && summary.seatsLeft <= 0) {
-          continue;
-        }
-
-        matches.push(summary);
-      }
-
-      let compare;
-      if (sortBy === "price") {
-        compare = compareByPrice;
-      } else if (sortBy === "availability") {
-        compare = compareByAvailability;
-      } else {
-        compare = compareByDate;
-      }
-
-      return { events: mergeSort(matches, compare) };
-    },
-
-    /**
-     * Read one event with all of its tiers.
-     *
-     * The real Build 4 API has no "get one event" route yet, so this mock reads
-     * the store directly. What it must not do is leak a draft: an unpublished
-     * event is answered exactly like an id that does not exist.
-     *
-     * @param {string} eventId
-     * @returns {Promise<{ event: object }>}
-     */
-    async getEvent(eventId) {
-      const event = findEvent(eventId);
-
-      if (event === undefined || !event.published) {
-        throw apiError("NOT_FOUND", "event not found");
-      }
-
-      return { event: copyEvent(event) };
-    },
-
-    /**
-     * Book seats and hold them in a pending booking.
-     *
-     * Checks run in this order, and nothing is written until all of them pass:
-     *   1. quantity is a whole number from 1 to 10,
-     *   2. the event exists,
-     *   3. the tier name matches exactly,
-     *   4. enough seats are left.
-     *
-     * Only then does the tier's sold count go up, the counter advance and the
-     * booking join the Map. A rejected call therefore leaves no trace.
-     *
-     * @param {{ eventId: string, tierName: string, quantity: number }} input
-     * @returns {Promise<{ booking: object }>}
-     */
-    async createBooking(input) {
-      if (!isPlainObject(input)) {
-        throw apiError("VALIDATION", "booking must be an object");
-      }
-
-      const { eventId, tierName, quantity } = input;
-
-      if (!isWholeNumber(quantity) || quantity < 1 || quantity > 10) {
-        throw apiError(
-          "VALIDATION",
-          "ticket quantity must be a whole number from 1 to 10",
-        );
-      }
-
-      const event = findEvent(eventId);
-      if (event === undefined) {
-        throw apiError("NOT_FOUND", "event not found");
-      }
-
-      let tier;
-      for (const candidate of event.tiers) {
-        if (candidate.name === tierName) {
-          tier = candidate;
-          break;
-        }
-      }
-      if (tier === undefined) {
-        throw apiError("NOT_FOUND", "tier not found");
-      }
-
-      const seatsLeft = tier.capacity - tier.sold;
-      if (seatsLeft < quantity) {
-        throw apiError("SOLD_OUT", "not enough seats available");
-      }
-
-      // Eight characters, like a real reference ("KMDHPBAJ"), but predictable
-      // instead of random so a demo run twice shows the same codes.
-      const reference = `MOCK${String(store.nextBookingNumber).padStart(4, "0")}`;
-
-      const booking = {
-        id: `bkg_${reference.toLowerCase()}`,
-        reference,
-        eventId: event.id,
-        tierId: tier.id,
-        tierName: tier.name,
-        quantity,
-        // The price comes from the stored tier, never from the caller, and the
-        // multiply keeps it a whole number of kobo.
-        amountCents: tier.priceCents * quantity,
-        status: "pending",
-        created: new Date().toISOString(),
-        userId: ATTENDEE_USER_ID,
-      };
-
-      // Everything passed: now, and only now, change the store.
-      tier.sold += quantity;
-      store.nextBookingNumber += 1;
-      store.bookings.set(booking.reference, booking);
-
-      return { booking: copyBooking(booking) };
-    },
-
-    /**
-     * Pay a pending booking with a mock card token.
-     *
-     * tok_success  the booking becomes "paid"
-     * tok_declined the Promise rejects with PAYMENT_DECLINED and the booking
-     *              stays "pending", so the attendee can try again
-     * anything else rejects with VALIDATION
-     *
-     * The order matches src/services/bookingService.js: the booking is found
-     * and checked before the token is looked at, so a missing booking is
-     * NOT_FOUND and a paid one is INVALID_TRANSITION even if the token is junk.
-     *
-     * Only the token is read. No card number is accepted, kept or logged.
-     *
-     * @param {string} reference
-     * @param {{ cardToken?: string }} [input]
-     * @returns {Promise<{ booking: object }>}
-     */
-    async pay(reference, input = {}) {
-      if (!isPlainObject(input)) {
-        throw apiError("VALIDATION", "payment options must be an object");
-      }
-
-      const booking = store.bookings.get(reference);
-      if (booking === undefined) {
-        throw apiError("NOT_FOUND", "booking not found");
-      }
-
-      if (booking.status !== "pending") {
-        throw apiError(
-          "INVALID_TRANSITION",
-          "only pending bookings can be paid",
-        );
-      }
-
-      const cardToken = input.cardToken;
-      if (cardToken !== CARD_TOKEN_SUCCESS && cardToken !== CARD_TOKEN_DECLINED) {
-        // The attempted value is deliberately not repeated in the message: a
-        // card number sent by mistake must not come back out in an error.
-        throw apiError(
-          "VALIDATION",
-          "card token is not recognised; use tok_success or tok_declined",
-        );
-      }
-
-      if (cardToken === CARD_TOKEN_DECLINED) {
-        // No `return` value matters here: the Promise rejects below, and the
-        // booking is untouched, which is what "try again" needs.
-        throw apiError("PAYMENT_DECLINED", "payment was declined");
-      }
-
-      booking.status = "paid";
-      return { booking: copyBooking(booking) };
-    },
-
-    /**
-     * Find the latest pending booking for this attendee and event.
-     *
-     * The returned booking is a copy, so callers cannot change the store by
-     * accident. Returns null when there is no pending booking.
-     *
-     * @param {string} eventId
-     * @returns {object|null}
-     */
-    getPendingBooking(eventId) {
-      let found = null;
-      for (const candidate of store.bookings.values()) {
-        if (
-          candidate.userId === ATTENDEE_USER_ID &&
-          candidate.eventId === eventId &&
-          candidate.status === "pending"
-        ) {
-          // Map keeps insertion order, so the last match is the newest booking.
-          found = candidate;
-        }
-      }
-
-      return found === null ? null : copyBooking(found);
-    },
+  // Field by field, so nothing else a caller passes can travel to the server.
+  const body = {
+    name: input.name,
+    email: input.email,
+    password: input.password,
   };
+  if (input.role !== undefined) {
+    body.role = input.role;
+  }
+
+  return request("POST", "/api/auth/signup", { body, auth: false });
+}
+
+/**
+ * Log in and get a token.
+ *
+ * POST /api/auth/login gives the same INVALID_CREDENTIALS answer for an
+ * unknown email and a wrong password, so this client cannot be used to find
+ * out which emails exist.
+ *
+ * @param {{ email: string, password: string }} input
+ * @returns {Promise<{ token: string }>}
+ */
+export function login(input) {
+  if (!isPlainObject(input)) {
+    throw apiError("VALIDATION", "login details must be an object", 400);
+  }
+
+  return request("POST", "/api/auth/login", {
+    body: { email: input.email, password: input.password },
+    auth: false,
+  });
+}
+
+/**
+ * Read the signed-in user.
+ *
+ * When a token is passed, it is used for this request only and is not stored.
+ * That lets the login/signup flow fetch the user before saving a session.
+ *
+ * @param {string} [token]
+ * @returns {Promise<{ user: object }>}
+ */
+export function getCurrentUser(token) {
+  const options = token === undefined ? {} : { token };
+  return request("GET", "/api/auth/me", options);
 }
 
 // ---------------------------------------------------------------------------
-// The shared default store.
-//
-// The pages import these four functions directly. They must share ONE store, or
-// a booking made on the event page would be invisible on the next screen, so
-// the API below is built once, when the module loads.
+// Events
 // ---------------------------------------------------------------------------
 
-// The shared default store is loaded from sessionStorage when the module starts,
-// so a booking survives a page navigation or refresh. createMockApi() stays
-// independent: only this one store is persisted.
-const defaultStore = loadDefaultStore();
-const defaultApi = createMockApi(defaultStore);
+// The only search options GET /api/events understands. Sending anything else
+// is refused by the backend, so a typo is caught here first.
+const SEARCH_OPTIONS = Object.freeze([
+  "q",
+  "city",
+  "from",
+  "to",
+  "maxPriceCents",
+  "onlyAvailable",
+  "sortBy",
+]);
 
 /**
- * The published events that match the criteria. See createMockApi().listEvents.
+ * Turn the search form's criteria into a query string.
+ *
+ * Blank text and undefined values are left out entirely, so a cleared search
+ * box means "no filter" instead of "q=". Max price is already whole kobo and
+ * onlyAvailable is already a boolean when it arrives here (home.js did that
+ * conversion), so they are only turned back into text for the URL.
+ *
+ * @param {object} criteria
+ * @returns {string} for example "q=jazz&sortBy=price"
+ */
+function buildEventQuery(criteria) {
+  if (!isPlainObject(criteria)) {
+    throw apiError("VALIDATION", "search criteria must be an object", 400);
+  }
+
+  const params = new URLSearchParams();
+
+  for (const key of Object.keys(criteria)) {
+    if (!SEARCH_OPTIONS.includes(key)) {
+      throw apiError("VALIDATION", `unknown search option: ${key}`, 400);
+    }
+  }
+
+  for (const key of SEARCH_OPTIONS) {
+    const value = criteria[key];
+
+    if (value === undefined || value === null) {
+      continue;
+    }
+
+    if (typeof value === "boolean") {
+      params.set(key, value ? "true" : "false");
+    } else if (typeof value === "number") {
+      params.set(key, String(value));
+    } else if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed !== "") {
+        params.set(key, trimmed);
+      }
+    } else {
+      throw apiError("VALIDATION", `${key} has a value the search cannot use`, 400);
+    }
+  }
+
+  return params.toString();
+}
+
+/**
+ * The published events that match the criteria. Public: no token is sent.
+ *
+ * Criteria (all optional):
+ *   q              text in the title or venue
+ *   city           exact city, case-insensitive
+ *   from / to      inclusive date limits, "YYYY-MM-DD"
+ *   maxPriceCents  cheapest tier at most this many kobo
+ *   onlyAvailable  true keeps events with seats left
+ *   sortBy         "date" (the default), "price" or "availability"
+ *
  * @param {object} [criteria]
  * @returns {Promise<{ events: object[] }>}
  */
-export function listEvents(criteria = {}) {
-  return defaultApi.listEvents(criteria);
+export async function listEvents(criteria = {}) {
+  const query = buildEventQuery(criteria);
+  const path = query === "" ? "/api/events" : `/api/events?${query}`;
+
+  const data = await request("GET", path, { auth: false });
+  return { events: readList(data, "events", "an event list").map(toEventSummary) };
 }
 
 /**
- * One published event with its tiers. See createMockApi().getEvent.
+ * One published event with its ticket tiers. Public: no token is sent.
+ *
+ * An unpublished draft answers NOT_FOUND, exactly like an unknown id, so this
+ * call cannot reveal that a draft exists.
+ *
  * @param {string} eventId
  * @returns {Promise<{ event: object }>}
  */
-export function getEvent(eventId) {
-  return defaultApi.getEvent(eventId);
+export async function getEvent(eventId) {
+  const data = await request(
+    "GET",
+    `/api/events/${encodeURIComponent(eventId)}`,
+    { auth: false },
+  );
+
+  return { event: toEvent(readEnvelope(data, "event", "an event")) };
 }
 
 /**
- * Book seats and get a pending booking. See createMockApi().createBooking.
+ * The signed-in organizer's own events, drafts included.
  *
- * After a successful booking the default store is saved, so the reserved seats
- * survive navigation. A failed booking changes nothing and is not saved.
+ * @returns {Promise<{ events: object[] }>}
+ */
+export async function listOwnEvents() {
+  const data = await request("GET", "/api/events/mine");
+  return { events: readList(data, "events", "an event list").map(toEvent) };
+}
+
+/**
+ * Create a draft event owned by the signed-in organizer.
+ *
+ * Only the four fields an event is made of are sent. The id, the published
+ * flag, the tiers and the organizer are decided by the server: organizerId
+ * comes from the token, never from this body.
+ *
+ * @param {{ title: string, city: string, venue: string, date: string }} input
+ * @returns {Promise<{ event: object }>}
+ */
+export async function createEvent(input) {
+  if (!isPlainObject(input)) {
+    throw apiError("VALIDATION", "event details must be an object", 400);
+  }
+
+  const data = await request("POST", "/api/events", {
+    body: {
+      title: input.title,
+      city: input.city,
+      venue: input.venue,
+      date: input.date,
+    },
+  });
+
+  return { event: toEvent(readEnvelope(data, "event", "an event")) };
+}
+
+/**
+ * Add a ticket tier to one of the signed-in organizer's events.
+ *
+ * @param {string} eventId
+ * @param {{ name: string, priceCents: number, capacity: number }} tier
+ * @returns {Promise<{ tier: object }>}
+ */
+export async function addTier(eventId, tier) {
+  if (!isPlainObject(tier)) {
+    throw apiError("VALIDATION", "tier details must be an object", 400);
+  }
+
+  const data = await request(
+    "POST",
+    `/api/events/${encodeURIComponent(eventId)}/tiers`,
+    {
+      body: {
+        name: tier.name,
+        priceCents: tier.priceCents,
+        capacity: tier.capacity,
+      },
+    },
+  );
+
+  return { tier: toTier(readEnvelope(data, "tier", "a ticket tier")) };
+}
+
+/**
+ * Publish one of the signed-in organizer's events.
+ *
+ * A publish with no tiers is refused by the server with INVALID_STATE. There
+ * is no body: the event id is in the path and the organizer is the token.
+ *
+ * @param {string} eventId
+ * @returns {Promise<{ event: object }>}
+ */
+export async function publishEvent(eventId) {
+  const data = await request(
+    "POST",
+    `/api/events/${encodeURIComponent(eventId)}/publish`,
+  );
+
+  return { event: toEvent(readEnvelope(data, "event", "an event")) };
+}
+
+/**
+ * Hide one of the signed-in organizer's events again.
+ *
+ * @param {string} eventId
+ * @returns {Promise<{ event: object }>}
+ */
+export async function unpublishEvent(eventId) {
+  const data = await request(
+    "POST",
+    `/api/events/${encodeURIComponent(eventId)}/unpublish`,
+  );
+
+  return { event: toEvent(readEnvelope(data, "event", "an event")) };
+}
+
+/**
+ * Upload or replace the cover image of one of the organizer's events.
+ *
+ * POST /api/events/:id/image takes JSON, not a form upload:
+ *   { mimeType, imageBase64, imageAlt? }
+ * The picture travels as base64 text, because that is the contract the backend
+ * accepts. The server checks the bytes, writes the file and stores the
+ * reference, then answers { event } with the new imagePath and imageAlt.
+ *
+ * Only those three fields are sent. organizerId is never sent: the server
+ * reads the organizer from the token, so a page cannot upload to somebody
+ * else's event.
+ *
+ * @param {string} eventId
+ * @param {{ mimeType: string, imageBase64: string, imageAlt?: string }} image
+ * @returns {Promise<{ event: object }>}
+ * @throws {Error} ApiError such as VALIDATION, PAYLOAD_TOO_LARGE, FORBIDDEN
+ *   or NOT_FOUND, with the server's status
+ */
+export async function uploadEventImage(eventId, image) {
+  if (!isPlainObject(image)) {
+    throw apiError("VALIDATION", "image details must be an object", 400);
+  }
+
+  const body = {
+    mimeType: image.mimeType,
+    imageBase64: image.imageBase64,
+  };
+
+  // An omitted alt text is left out of the body, so the server can build its
+  // own fallback from the event title. An empty string is sent as it is, and
+  // the server also treats that as "no alt text".
+  if (image.imageAlt !== undefined) {
+    body.imageAlt = image.imageAlt;
+  }
+
+  const data = await request(
+    "POST",
+    `/api/events/${encodeURIComponent(eventId)}/image`,
+    { body },
+  );
+
+  return { event: toEvent(readEnvelope(data, "event", "an event")) };
+}
+
+// ---------------------------------------------------------------------------
+// Bookings
+// ---------------------------------------------------------------------------
+
+/**
+ * Book seats and hold them in a pending booking.
+ *
+ * Only eventId, tierName and quantity are sent. userId is deliberately absent:
+ * the server reads the attendee from the token, so a page cannot book (or pay
+ * for, or cancel) anything as somebody else. The price is computed by the
+ * server from the stored tier, never from the request.
  *
  * @param {{ eventId: string, tierName: string, quantity: number }} input
  * @returns {Promise<{ booking: object }>}
  */
 export async function createBooking(input) {
-  const result = await defaultApi.createBooking(input);
-  saveDefaultStore(defaultStore);
-  return result;
+  if (!isPlainObject(input)) {
+    throw apiError("VALIDATION", "booking must be an object", 400);
+  }
+
+  const data = await request("POST", "/api/bookings", {
+    body: {
+      eventId: input.eventId,
+      tierName: input.tierName,
+      quantity: input.quantity,
+    },
+  });
+
+  const booking = readEnvelope(data, "booking", "a booking");
+  rememberBooking(booking);
+  return { booking };
 }
 
 /**
- * Pay a pending booking with a mock card token. See createMockApi().pay.
+ * The signed-in attendee's own bookings, oldest first.
  *
- * Only a successful payment is saved. A declined or invalid payment leaves
- * the pending booking and the saved state unchanged.
+ * These read responses carry eventTitle (the server joins the event); the
+ * create/pay/cancel responses do not, and this file does not add it to them.
+ *
+ * @returns {Promise<{ bookings: object[] }>}
+ */
+export async function listBookings() {
+  const data = await request("GET", "/api/bookings");
+  const bookings = readList(data, "bookings", "a booking list");
+
+  for (const booking of bookings) {
+    rememberBooking(booking);
+  }
+
+  return { bookings };
+}
+
+/**
+ * Read one of the signed-in attendee's bookings.
+ *
+ * Somebody else's reference answers FORBIDDEN; an unknown one answers
+ * NOT_FOUND. Both are thrown, so the page can show the message.
+ *
+ * @param {string} reference
+ * @returns {Promise<{ booking: object }>}
+ */
+export async function getBooking(reference) {
+  const data = await request(
+    "GET",
+    `/api/bookings/${encodeURIComponent(reference)}`,
+  );
+
+  const booking = readEnvelope(data, "booking", "a booking");
+  rememberBooking(booking);
+  return { booking };
+}
+
+/**
+ * Pay a pending booking with a card token.
+ *
+ * Only the token is sent. A real card number is never accepted, stored or
+ * logged, and the amount charged comes from the stored booking.
  *
  * @param {string} reference
  * @param {{ cardToken?: string }} [input]
  * @returns {Promise<{ booking: object }>}
  */
 export async function pay(reference, input = {}) {
-  const result = await defaultApi.pay(reference, input);
-  saveDefaultStore(defaultStore);
-  return result;
+  if (!isPlainObject(input)) {
+    throw apiError("VALIDATION", "payment options must be an object", 400);
+  }
+
+  const body = input.cardToken === undefined ? {} : { cardToken: input.cardToken };
+
+  const data = await request(
+    "POST",
+    `/api/bookings/${encodeURIComponent(reference)}/pay`,
+    { body },
+  );
+
+  const booking = readEnvelope(data, "booking", "a booking");
+  rememberBooking(booking);
+  return { booking };
 }
 
 /**
- * Return the latest pending booking for the current attendee and event.
+ * Cancel a pending booking and give its seats back.
  *
- * This reads the shared default store, so it survives navigation. The returned
- * booking is a copy. Returns null when there is no pending booking.
+ * No body is sent at all: the reference is in the path and the attendee is
+ * the token, and the backend reads no body on this route.
+ *
+ * @param {string} reference
+ * @returns {Promise<{ booking: object }>}
+ */
+export async function cancelBooking(reference) {
+  const data = await request(
+    "POST",
+    `/api/bookings/${encodeURIComponent(reference)}/cancel`,
+  );
+
+  const booking = readEnvelope(data, "booking", "a booking");
+  rememberBooking(booking);
+  return { booking };
+}
+
+// ---------------------------------------------------------------------------
+// The pending-booking cache
+//
+// event.js asks "is there a pending booking for this event?" synchronously, on
+// page load, so it cannot wait for a network answer. This module therefore
+// remembers what it already knows: every booking it created, paid, cancelled
+// or read is kept here by event id, newest last.
+//
+// This is NOT saved data and NOT a mock: it only holds responses the server
+// just sent. Its one limit is worth knowing: because nothing is written to
+// sessionStorage any more, a full page reload starts with an empty cache, and
+// the event page will not restore a checkout screen from a booking made
+// before that reload. The organizer page and My Tickets page read the real
+// list, so nothing is lost server-side.
+// ---------------------------------------------------------------------------
+
+const pendingByEventId = new Map();
+
+// The authenticated user that currently owns the in-memory cache above.
+// null means "nobody": either no one is signed in, or the cache is empty.
+let pendingCacheUserId = null;
+
+/**
+ * The id of the signed-in user, or null when there is no valid session.
+ *
+ * @returns {string|null}
+ */
+function currentPendingUserId() {
+  const user = getUser();
+  if (!isPlainObject(user)) {
+    return null;
+  }
+  if (typeof user.id !== "string" || user.id === "") {
+    return null;
+  }
+  return user.id;
+}
+
+/**
+ * Make sure the in-memory cache belongs to the signed-in user.
+ *
+ * When the user id changed (or there is no user at all) the cache is cleared
+ * before anything reads or writes it, so one attendee can never see another
+ * attendee's cached booking in the same tab. Returns the current user id,
+ * or null when nobody is signed in.
+ *
+ * @returns {string|null}
+ */
+function ensurePendingCacheUser() {
+  const userId = currentPendingUserId();
+  if (userId === null) {
+    // No authenticated user: drop any previous user's cache.
+    pendingByEventId.clear();
+    pendingCacheUserId = null;
+    return null;
+  }
+  if (pendingCacheUserId !== userId) {
+    // A different user is now signed in: start with an empty cache.
+    pendingByEventId.clear();
+    pendingCacheUserId = userId;
+  }
+  return userId;
+}
+
+/**
+ * Remember one booking so getPendingBooking() can answer without a request.
+ *
+ * A pending booking replaces the previous one for that event. A paid or
+ * cancelled booking removes it, because it is no longer blocking a new one.
+ *
+ * @param {unknown} booking
+ * @returns {void}
+ */
+function rememberBooking(booking) {
+  if (!isPlainObject(booking)) {
+    return;
+  }
+  if (typeof booking.eventId !== "string" || booking.eventId === "") {
+    return;
+  }
+
+  // The cache is scoped to the signed-in user. Only a booking whose userId
+  // matches the signed-in user's id exactly is cached. A missing, blank,
+  // malformed or different userId is never cached.
+  const userId = ensurePendingCacheUser();
+  if (userId === null) {
+    return;
+  }
+  if (booking.userId !== userId) {
+    return;
+  }
+
+  if (booking.status === "pending") {
+    pendingByEventId.set(booking.eventId, booking);
+  } else {
+    pendingByEventId.delete(booking.eventId);
+  }
+}
+
+/**
+ * The latest pending booking this module knows about for one event.
+ *
+ * Synchronous on purpose, because event.js calls it without `await`. Returns a
+ * copy, so a page that changes the result cannot change the cache.
  *
  * @param {string} eventId
  * @returns {object|null}
  */
 export function getPendingBooking(eventId) {
-  return defaultApi.getPendingBooking(eventId);
+  // Clear the cache first if the signed-in user changed since it was built.
+  ensurePendingCacheUser();
+  const booking = pendingByEventId.get(eventId);
+  return booking === undefined ? null : { ...booking };
+}
+
+/**
+ * Ask the server whether this attendee still has a pending booking for one
+ * event, and remember the answer.
+ *
+ * getPendingBooking() above cannot survive a page reload: it only knows what
+ * this tab has seen since the page loaded. After a reload the server still
+ * holds the attendee's seats, but the checkout screen has disappeared. This
+ * function closes that gap by reading the real list from
+ * GET /api/bookings (through listBookings(), so the request logic is not
+ * written twice), then putting the matching booking back into the cache.
+ *
+ * The list arrives oldest first, so the LAST matching entry is the newest
+ * pending booking, and that is the one returned.
+ *
+ * @param {string} eventId
+ * @returns {Promise<object|null>} the newest pending booking for the event,
+ *   or null when there is none or nobody is signed in
+ * @throws {Error} ApiError for a network or server failure (never for a
+ *   missing sign-in, which is not an error on a public page)
+ */
+export async function loadPendingBooking(eventId) {
+  // A visitor who is not signed in cannot have a booking, and asking the
+  // server would only produce a 401. No request is made in that case. The
+  // cache is cleared so a previous user's booking cannot linger.
+  if (getToken() === null) {
+    pendingByEventId.clear();
+    pendingCacheUserId = null;
+    return null;
+  }
+
+  // Make sure the cache belongs to whoever is signed in now, and remember
+  // who that is so an account switch during the request can be detected.
+  const pendingUserIdBeforeRequest = ensurePendingCacheUser();
+  if (pendingUserIdBeforeRequest === null) {
+    return null;
+  }
+
+  let bookings;
+  try {
+    // listBookings() also remembers every row it returns, so after this call
+    // the rest of the visit can use the synchronous cache again.
+    const result = await listBookings();
+    bookings = result.bookings;
+    // An account switch during the request must not let the previous user's
+    // booking be returned to the new user.
+    const pendingUserIdAfterRequest = ensurePendingCacheUser();
+    if (pendingUserIdAfterRequest !== pendingUserIdBeforeRequest) {
+      return null;
+    }
+  } catch (error) {
+    // An expired or revoked token means "not signed in any more", not "this
+    // event cannot be shown". The public event details must still load.
+    if (error && error.code === "UNAUTHENTICATED") {
+      // The saved user object may still exist, but the server rejected the
+      // token. Clear the cache explicitly rather than relying on
+      // ensurePendingCacheUser(), which would keep a stale user id.
+      pendingByEventId.clear();
+      pendingCacheUserId = null;
+      return null;
+    }
+    // Anything else (offline, 500, a malformed response) is a real failure and
+    // must not be hidden from the caller.
+    throw error;
+  }
+
+  let newestPending = null;
+
+  for (const booking of bookings) {
+    if (!isPlainObject(booking)) {
+      continue;
+    }
+    if (
+      booking.eventId === eventId &&
+      booking.status === "pending" &&
+      booking.userId === pendingUserIdBeforeRequest
+    ) {
+      // Keep going: a later match is a newer booking.
+      newestPending = booking;
+    }
+  }
+
+  if (newestPending === null) {
+    // The server says there is no pending booking for this event, so any
+    // entry left in the cache is out of date and must not be offered again.
+    pendingByEventId.delete(eventId);
+    return null;
+  }
+
+  rememberBooking(newestPending);
+
+  // A copy, like getPendingBooking() returns, so a page that changes the
+  // result cannot change the cache.
+  return { ...newestPending };
 }
 
 // ---------------------------------------------------------------------------
@@ -1091,7 +1136,7 @@ function groupThousands(value) {
  */
 export function formatPrice(priceCents) {
   if (!isWholeNumber(priceCents) || priceCents < 0) {
-    throw apiError("VALIDATION", "priceCents must be a whole number of kobo");
+    throw apiError("VALIDATION", "priceCents must be a whole number of kobo", 400);
   }
 
   const naira = Math.floor(priceCents / 100);

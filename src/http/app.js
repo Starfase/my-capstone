@@ -12,9 +12,10 @@
 // to clients. Business rules do not live here; they belong in the domain
 // layer.
 
-import { createReadStream, statSync } from "node:fs";
+import { createReadStream, lstatSync, statSync } from "node:fs";
 import path from "node:path";
 import { Router, parseBodyAsJson } from "./router.js";
+import { EVENT_UPLOADS_DIR } from "../config.js";
 import { DomainError } from "../domain/errors.js";
 import { HttpError } from "./routes/requestHelpers.js";
 import { registerEventRoutes } from "./routes/events.js";
@@ -51,6 +52,27 @@ const DOMAIN_ERROR_STATUS = Object.freeze({
 
 const PUBLIC_DIR = path.join(process.cwd(), "public");
 const INDEX_NAME = "index.html";
+
+// Uploaded event images are kept OUTSIDE public/, in EVENT_UPLOADS_DIR, and
+// are served from this one URL prefix only. The prefix is matched against the
+// raw request path, before any percent-decoding: a filename this app writes
+// never contains "%", so an encoded separator (%2f), backslash (%5c) or null
+// byte (%00) can never be turned into a real character before the check below.
+const EVENT_IMAGE_PREFIX = "/uploads/events/";
+
+// What a generated filename looks like: letters, digits, "-" and "_", then
+// one known image extension. Anything else — an empty name, a dot, an encoded
+// character, a separator, a control character — fails this test, so the path
+// can never point anywhere except one file directly in the uploads folder.
+const EVENT_IMAGE_NAME_PATTERN = /^[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/;
+
+// Only these three image types are served, each with its exact Content-Type.
+const EVENT_IMAGE_CONTENT_TYPES = Object.freeze({
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+});
 
 /**
  * Build a JSON error response in the required shape.
@@ -209,6 +231,100 @@ async function serveStatic(requestedPath, res) {
 }
 
 /**
+ * Serve one uploaded event image from EVENT_UPLOADS_DIR.
+ *
+ * The URL must be "/uploads/events/<name>", where <name> is one generated
+ * filename with a .jpg, .jpeg, .png or .webp extension. The name is checked
+ * against an allowlist pattern, resolved inside EVENT_UPLOADS_DIR, and the
+ * resolved path is then proven to stay inside that folder. Only a regular
+ * file is served; a folder is never listed and a missing file is a normal 404.
+ *
+ * The bytes are streamed with createReadStream, so a large image is never held
+ * in memory as one buffer.
+ *
+ * @param {string} requestPath raw request path, without the query string
+ * @param {import("node:http").ServerResponse} res
+ * @returns {Promise<void>}
+ */
+async function serveEventImage(requestPath, res) {
+  const name = requestPath.slice(EVENT_IMAGE_PREFIX.length);
+
+  if (!EVENT_IMAGE_NAME_PATTERN.test(name)) {
+    writeJsonError(res, 404, HTTP_ERROR_CODES.NOT_FOUND, "not found");
+    return;
+  }
+
+  // Resolve against the uploads folder, then prove containment with
+  // path.relative: it understands the platform separator and reports a path
+  // outside the folder by starting with "..".
+  const uploadsRoot = path.resolve(EVENT_UPLOADS_DIR);
+  const filePath = path.resolve(uploadsRoot, name);
+  const relative = path.relative(uploadsRoot, filePath);
+  const escapesUploadsDir =
+    relative === ".." ||
+    relative.startsWith(".." + path.sep) ||
+    path.isAbsolute(relative);
+
+  if (escapesUploadsDir) {
+    writeJsonError(res, 404, HTTP_ERROR_CODES.NOT_FOUND, "not found");
+    return;
+  }
+
+  let stats;
+  try {
+    // lstatSync describes the entry itself, not what a link points to. When an
+    // uploaded image is replaced by a symbolic link, this keeps the link
+    // visible below instead of quietly following it to its target.
+    stats = lstatSync(filePath);
+  } catch (error) {
+    writeJsonError(res, 404, HTTP_ERROR_CODES.NOT_FOUND, "not found");
+    return;
+  }
+
+  // Only a regular file is served. A symbolic link is refused even when its
+  // name passed the allowlist, because the link could point outside the
+  // uploads folder. A directory is refused too, which also blocks
+  // "/uploads/events/" itself.
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    writeJsonError(res, 404, HTTP_ERROR_CODES.NOT_FOUND, "not found");
+    return;
+  }
+
+  const extension = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+  const contentType = EVENT_IMAGE_CONTENT_TYPES[extension];
+
+  if (contentType === undefined) {
+    writeJsonError(res, 404, HTTP_ERROR_CODES.NOT_FOUND, "not found");
+    return;
+  }
+
+  res.statusCode = 200;
+  res.setHeader("Content-Type", contentType);
+  // Stop a browser from guessing a different type from the bytes.
+  res.setHeader("X-Content-Type-Options", "nosniff");
+
+  const stream = createReadStream(filePath);
+  stream.on("error", (error) => {
+    // The file can vanish between statSync and the read. Before any header is
+    // sent we can still answer with the standard JSON error shape; after that
+    // the body is already partly written, so the only safe move is to tear the
+    // response down instead of writing a second one.
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+
+    if (error && error.code === "ENOENT") {
+      writeJsonError(res, 404, HTTP_ERROR_CODES.NOT_FOUND, "not found");
+      return;
+    }
+
+    writeJsonError(res, 500, "INTERNAL_ERROR", "internal server error");
+  });
+  stream.pipe(res);
+}
+
+/**
  * Choose a Content-Type based on the file extension.
  *
  * @param {string} filePath
@@ -325,6 +441,13 @@ export function createApp(router, services = {}) {
     const pathStr = rawPath.split("?")[0];
 
     try {
+      // Uploaded event images live outside public/ and are served by their own
+      // function, so the public/ traversal protection is not involved at all.
+      if (pathStr.startsWith(EVENT_IMAGE_PREFIX)) {
+        await serveEventImage(pathStr, res);
+        return;
+      }
+
       const hasRoute = router.findRoute(method, pathStr) !== null;
 
       if (hasRoute || isApiPath(pathStr)) {
@@ -393,6 +516,20 @@ async function handleApi(method, path, req, res, router) {
     try {
       requestInfo.body = await parseBodyAsJson(req);
     } catch (error) {
+      if (
+        error &&
+        error.code === "PAYLOAD_TOO_LARGE" &&
+        error.statusCode === 413
+      ) {
+        writeJsonError(
+          res,
+          413,
+          "PAYLOAD_TOO_LARGE",
+          "request body is too large",
+        );
+        return;
+      }
+
       writeJsonError(
         res,
         400,
